@@ -385,3 +385,44 @@ JOB
 
     kill "$other_pid" 2>/dev/null || true
 }
+
+# ============================================
+# A recycled pid is never signalled
+# ============================================
+
+# A job record whose pid now belongs to another process: the pid is alive,
+# but its start time is not the one the job recorded
+stranger_job() {
+    sleep 30 &
+    STRANGER=$!
+    mkdir -p "$PWT_DIR/jobs"
+    printf 'id=old-job\npid=%s\npgid=\ncommand=server\nworktree=GONE\nproject=test-project\nlog=/dev/null\nstarted_at=2001-01-01T00:00:00Z\nstarted_epoch=978307200\npid_start=Mon Jan 1 00:00:00 2001\nstatus=running\n' \
+        "$STRANGER" >"$PWT_DIR/jobs/old-job.job"
+}
+
+@test "jobs stop leaves a recycled pid alone and marks the job stopped" {
+    command -v ps >/dev/null 2>&1 || skip "ps is required"
+    [ -n "$(ps -o lstart= -p $$ 2>/dev/null)" ] || skip "ps has no lstart"
+    stranger_job
+
+    run "$PWT_BIN" jobs stop old-job
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already stopped"* ]]
+    kill -0 "$STRANGER"
+    grep -q '^status=stopped' "$PWT_DIR/jobs/old-job.job"
+    kill "$STRANGER" 2>/dev/null || true
+}
+
+@test "a job records its process start time" {
+    command -v ps >/dev/null 2>&1 || skip "ps is required"
+    [ -n "$(ps -o lstart= -p $$ 2>/dev/null)" ] || skip "ps has no lstart"
+    cat >"$TEST_REPO/Pwtfile" <<'PF'
+longtask() { sleep 20; }
+PF
+    "$PWT_BIN" create JOB-START HEAD >/dev/null
+    "$PWT_BIN" --bg test-project JOB-START longtask >/dev/null
+    local f
+    f=$(ls "$PWT_DIR"/jobs/*.job | head -1)
+    grep -q '^pid_start=.\+' "$f"
+    "$PWT_BIN" jobs stop --all >/dev/null 2>&1 || true
+}

@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wake command instead. The default `any` keeps every request counting.
 
 ### Fixed
+- A recycled pid is never signalled. A job records its process start time
+  (`pid_start`), and stopping it, or asking whether it is alive, first
+  checks that the pid still has that start time; a pid reused by another
+  process marks the job stopped and is left alone. Where `ps` cannot tell
+  the start time, alive is decided as before.
 - A `pwt server --names` run is recorded with the worktree, so `pwt info`,
   `pwt servers --json` and `pwt wake` give its names URL while it runs
   instead of `localhost`. Once it stops, the project's `url_provider`

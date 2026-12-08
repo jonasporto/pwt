@@ -26,6 +26,25 @@ _job_file() {
 	echo "$PWT_JOBS_DIR/${1}.job"
 }
 
+# When a process started, as ps prints it ("Tue Dec  8 13:57:01 2026",
+# spaces squeezed), or empty where ps cannot say (busybox, no ps at all).
+# A pid is reused once its process is gone; the start time is not.
+_pid_start() {
+	ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'
+}
+
+# Is <pid> still the process a record saw start? Alive, and (when both
+# sides know it) the same start time. Without a recorded or a current
+# start time, alive is all pwt can tell, as before.
+# Usage: _pid_is_same <pid> <recorded_start>
+_pid_is_same() {
+	local pid="$1" recorded="${2:-}" now
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+	[ -n "$recorded" ] || return 0
+	now=$(_pid_start "$pid")
+	[ -z "$now" ] || [ "$now" = "$recorded" ]
+}
+
 # Save job metadata as key=value record
 # Usage: _save_job <id> <pid> <pgid> <command> <worktree> <project> <log_file>
 _save_job() {
@@ -45,6 +64,8 @@ _save_job() {
 		# Epoch twin of started_at: the server cap orders instances by it,
 		# and parsing ISO dates portably (BSD vs GNU date) is not worth it
 		printf 'started_epoch=%s\n' "$(date +%s)"
+		# The pid's start time: a recycled pid is never taken for this job
+		printf 'pid_start=%s\n' "$(_state_escape "$(_pid_start "$pid")")"
 		printf 'status=running\n'
 	} >"$tmp" && mv "$tmp" "$job_file"
 	events_append "$project" "$wt" "job_start" "id=$id command=$cmd"
@@ -58,7 +79,7 @@ _is_job_alive() {
 	[ -f "$job_file" ] || return 1
 	local pid
 	pid=$(state_get "$job_file" "pid")
-	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+	_pid_is_same "$pid" "$(state_get "$job_file" "pid_start")"
 }
 
 # Mark a job as stopped in its record (emits job_end on the transition)
@@ -238,6 +259,13 @@ _stop_job() {
 
 	if ! kill -0 "$pid" 2>/dev/null; then
 		echo "Job already stopped: $id"
+		_mark_job_stopped "$id"
+		return 0
+	fi
+	# Alive, but started after the job did: the pid was reused by another
+	# process, which must never get the job's signals
+	if ! _pid_is_same "$pid" "$(state_get "$job_file" "pid_start")"; then
+		echo "Job already stopped: $id (pid $pid now belongs to another process; not signalled)"
 		_mark_job_stopped "$id"
 		return 0
 	fi

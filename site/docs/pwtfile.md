@@ -82,6 +82,9 @@ Steps (for guided workflows):
 
 Configuration:
   PORT_BASE=4001         First port for worktrees (main app typically uses 4000)
+  READY_PATH=/up         Ready is this page answering (2xx/3xx) with the
+                         worktree's host, not the port opening; a 4xx fails
+                         the boot and says why (default: the port)
   IDLE_FLOOR_MINUTES=2   With router idle_boot_factor: shortest idle window
   IDLE_MAX_MINUTES=30    Longest idle window (overrides router idle_minutes)
   ALIASES=branch,ticket,pr  Router hosts per worktree (none unless listed)

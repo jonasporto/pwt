@@ -551,6 +551,15 @@ host to it.
 .TP
 .I custom_command()
 Any function becomes available as \fBpwt custom_command\fR
+.TP
+.B READY_PATH=\fI/path\fR
+A plain line, not a function. The server is ready when a GET of this path,
+sent with the host the browser will use (\fB$PWT_HOST\fR in names mode or
+with router host routing, else localhost), answers 2xx or 3xx; not when
+its port opens. A 4xx (a framework refusing the host answers 403) fails
+the boot with the status and the host, for \fBpwt server \-\-bg\fR, \fBpwt
+wake \-\-wait\fR, \fBpwt server wait\fR and the router. Without it the
+port decides, as before.
 
 .SS Helper Functions
 Available inside Pwtfile functions:

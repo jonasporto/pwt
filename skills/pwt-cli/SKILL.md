@@ -236,6 +236,9 @@ pwt servers stop TICKET-123      # stop its background server
   after `Retry-After`, or run the command in the body. `X-Pwt-State:
   asleep` means the router only wakes on a page a person opens (`wake_on
   navigate`): run `pwt wake <wt> --wait` first.
+- A boot that fails with "GET /up with Host <host> answered 403" is the app
+  refusing the worktree's host (the Pwtfile's `READY_PATH`). Report it: the
+  fix is the app's allowed hosts (`$PWT_HOSTS`), not a retry.
 - `pwt sleep <wt>` exits 4 with a reason when the worktree is busy or the
   machine's `sleep_veto` keeps it awake. Report the reason; use `--force`
   only on a server you started.

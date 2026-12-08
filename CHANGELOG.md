@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A Pwtfile's `READY_PATH=/up` line: a server is ready when that page
+  answers (2xx/3xx) with the host the browser will use (`$PWT_HOST` in
+  names mode or with router host routing), not when its port opens. A 4xx
+  fails the boot with the status and the host, so an app that refuses a
+  names-mode host (Rails host authorization's 403) shows it at boot in
+  `pwt wake --wait`, `pwt server wait`, `pwt server --bg --progress json`
+  and the router's boot page. Without the line the port decides, as before.
 - `pwt router register --idle-from start`: the idle clock of a registered
   name starts when it is started (`router wake`, `router open`), so a name
   nobody visits still sleeps. The default, `request`, counts router traffic

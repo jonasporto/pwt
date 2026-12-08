@@ -312,3 +312,76 @@ idle_seconds_of() {
     LC_ALL="$loc" run idle_seconds_of IDLE-LOCALE
     [ "$output" = "30" ]
 }
+
+# A server like a framework that checks the Host header: /up answers 403
+# unless the host is in $ALLOW_HOST, after $READY_DELAY ms answers 503
+ready_pwtfile() {
+    cat >|"$TEST_REPO/Pwtfile" <<EOF2
+READY_PATH=/up
+server() {
+    exec node -e '
+const t0 = Date.now();
+require("http").createServer((req, res) => {
+  const host = String(req.headers.host || "").replace(/:\\d+\$/, "");
+  if (host !== process.env.ALLOW_HOST) { res.statusCode = 403; return res.end("Blocked host: " + host); }
+  if (Date.now() - t0 < Number(process.env.READY_DELAY || 0)) { res.statusCode = 503; return res.end("booting"); }
+  res.end("up");
+}).listen(Number(process.env.PWT_PORT), "127.0.0.1");
+'
+}
+EOF2
+}
+
+@test "READY_PATH: a 403 for the worktree's host fails the boot and says which host" {
+    ready_pwtfile
+    "$PWT_BIN" config url_provider names >/dev/null
+    "$PWT_BIN" create READY-403 HEAD >/dev/null
+    export ALLOW_HOST=localhost
+
+    run "$PWT_BIN" wake READY-403 --wait
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"/up with Host ready-403.test-project.localhost answered 403"* ]]
+}
+
+@test "READY_PATH: ready only once the path answers, with the worktree's host" {
+    ready_pwtfile
+    "$PWT_BIN" config url_provider names >/dev/null
+    "$PWT_BIN" create READY-OK HEAD >/dev/null
+    export ALLOW_HOST=ready-ok.test-project.localhost READY_DELAY=1500
+
+    run "$PWT_BIN" wake READY-OK --wait
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"awake: http://ready-ok.test-project.localhost:"* ]]
+    # The job's watcher records it a moment after wait's own check passed
+    wait_for "grep -q '\"step\":\"listen\",\"state\":\"done\"' '$PWT_DIR/state/test-project/READY-OK.boot.jsonl'" 10
+    # Ready means the path answers now, not that the port opened
+    run node -e '
+require("http").get({host: "127.0.0.1", port: Number(process.argv[1]), path: "/up",
+  headers: {host: "ready-ok.test-project.localhost"}}, (res) => process.stdout.write(String(res.statusCode)));
+' "$(state_get_port READY-OK)"
+    [ "$output" = "200" ]
+}
+
+@test "READY_PATH: server wait applies it too" {
+    ready_pwtfile
+    "$PWT_BIN" create READY-WAIT HEAD >/dev/null
+    export ALLOW_HOST=nobody
+    "$PWT_BIN" server READY-WAIT --bg >/dev/null 2>&1
+    run "$PWT_BIN" server wait READY-WAIT --timeout 10
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"403"* ]]
+}
+
+@test "READY_PATH: the router does not forward until the path answers" {
+    ready_pwtfile
+    "$PWT_BIN" create READY-RT HEAD >/dev/null
+    local port
+    port=$(state_get_port READY-RT)
+    export ALLOW_HOST=nobody
+    "$PWT_BIN" router config hold_seconds 8 >/dev/null
+    "$PWT_BIN" router up >/dev/null
+
+    run http_get_state "$((port + 200))"
+    [[ "$output" == "503 failed "* ]]
+    [[ "$output" == *"403"* ]]
+}

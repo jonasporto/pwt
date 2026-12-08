@@ -1363,7 +1363,7 @@ events_maybe_truncate() {
 #
 # Every function in this section is copied into --bg job scripts with
 # `declare -f`, so they may only call each other, json_escape and builtins.
-PWT_BOOT_FUNCTIONS="_pwt_now_ms _boot_emit pwt_step pwt_changed _boot_port_open _boot_is_current _boot_watch json_escape _json_escape_c0"
+PWT_BOOT_FUNCTIONS="_pwt_now_ms _boot_emit pwt_step pwt_changed _boot_port_open _boot_is_current _boot_watch _ready_check json_escape _json_escape_c0"
 
 # Milliseconds since the epoch. bash 5 has EPOCHREALTIME; GNU date has %N;
 # macOS bash 3.2 has neither, and perl is the portable last precise option.
@@ -1450,6 +1450,46 @@ _boot_port_open() {
     return 1
 }
 
+# A Pwtfile's READY_PATH=/path line: the server is ready when a GET of it
+# answers, not when its port opens. Plain line, like PORT_BASE; empty when
+# absent (the port alone decides, as before).
+_pwtfile_ready_path() {
+    [ -f "${1:-}" ] || return 0
+    sed -n "s/^READY_PATH=['\"]\{0,1\}\(\/[^'\" ]*\)['\"]\{0,1\}[[:space:]]*\$/\1/p" "$1" | head -1
+}
+
+# GET <path> on <port> with the Host the browser will send (a names-mode
+# or router host): frameworks check it (Rails' host authorization answers
+# 403, Vite's allowedHosts too), so a port that is open can still refuse
+# every page. Plain bash (/dev/tcp), no curl needed.
+#   0  ready (2xx or 3xx)
+#   1  refused (4xx): the reason is printed
+#   2  not yet (5xx, no answer)
+# Usage: _ready_check <port> <host> <path>
+_ready_check() {
+    local port="$1" host="${2:-localhost}" path="$3" addr code=""
+    for addr in 127.0.0.1 ::1; do
+        code=$(
+            exec 3<>"/dev/tcp/$addr/$port" || exit 1
+            printf 'GET %s HTTP/1.0\r\nHost: %s:%s\r\nAccept: text/html\r\nConnection: close\r\n\r\n' \
+                "$path" "$host" "$port" >&3
+            line=""
+            IFS= read -r -t 10 line <&3 || exit 1
+            set -- $line
+            echo "${2:-}"
+        ) 2>/dev/null && [ -n "$code" ] && break
+        code=""
+    done
+    case "$code" in
+        2?? | 3??) return 0 ;;
+        4??)
+            echo "GET $path with Host $host answered $code: the app refuses this host or path (allow the host: \$PWT_HOSTS; or fix READY_PATH)"
+            return 1
+            ;;
+    esac
+    return 2
+}
+
 # Is the boot file still this boot's? A new boot truncates the same path,
 # and the watcher of the previous one (a boot that just failed) may still
 # be polling: it must never write into its successor's record.
@@ -1470,16 +1510,31 @@ _boot_watch() {
     local port="$1" pid="$2" timeout_s="${3:-120}" t_boot="$4" t0 now
     t0=$(_pwt_now_ms)
     _boot_is_current || return 0
-    _boot_emit listen start "" "port=$port"
+    # "ready=" tells the router to wait for this record, not the port
+    _boot_emit listen start "" "port=$port${PWT_BOOT_READY_PATH:+ ready=$PWT_BOOT_READY_PATH}"
     local deadline=$((SECONDS + timeout_s))
     while :; do
         _boot_is_current || return 0
         if _boot_port_open "$port"; then
             _boot_is_current || return 0
-            now=$(_pwt_now_ms)
-            _boot_emit listen done $((now - t0)) "port=$port"
-            _boot_emit boot done $((now - t_boot)) ""
-            return 0
+            # READY_PATH: the port is open, but ready is the page answering
+            if [ -n "${PWT_BOOT_READY_PATH:-}" ]; then
+                local _why="" _rc=0
+                _why=$(_ready_check "$port" "${PWT_BOOT_READY_HOST:-localhost}" "$PWT_BOOT_READY_PATH") || _rc=$?
+                if [ "$_rc" -eq 1 ]; then
+                    _boot_is_current || return 1
+                    now=$(_pwt_now_ms)
+                    _boot_emit listen fail $((now - t0)) "$_why"
+                    _boot_emit boot fail $((now - t_boot)) "$_why"
+                    return 1
+                fi
+            fi
+            if [ -z "${PWT_BOOT_READY_PATH:-}" ] || [ "${_rc:-0}" -eq 0 ]; then
+                now=$(_pwt_now_ms)
+                _boot_emit listen done $((now - t0)) "port=$port"
+                _boot_emit boot done $((now - t_boot)) ""
+                return 0
+            fi
         fi
         if ! kill -0 "$pid" 2>/dev/null; then
             # A new boot took the file, or the launcher already closed this
@@ -3691,6 +3746,8 @@ export PWT_KILL_TARGET='${PWT_KILL_TARGET:-}'
 export MAIN_APP='${MAIN_APP:-}'
 export PWT_BOOT_FILE='${PWT_BOOT_FILE:-}'
 export _PWT_BOOT_ID='${_PWT_BOOT_ID:-}'
+export PWT_BOOT_READY_PATH='${PWT_BOOT_READY_PATH:-}'
+export PWT_BOOT_READY_HOST='${PWT_BOOT_READY_HOST:-}'
 PWT_ARGC='${PWT_ARGC:-0}'
 PWT_ARGV=(${pwt_argv_literal})
 pwt_arg() {
@@ -4400,6 +4457,18 @@ cmd_server_wait() {
         fi
     fi
 
+    # READY_PATH (port mode): ready is that page answering, with the host
+    # the browser will use
+    local ready_path="" ready_host="localhost"
+    if [ -z "$log_contains" ]; then
+        ready_path=$(_pwtfile_ready_path "$(get_project_pwtfile)")
+        if [ -n "$ready_path" ] && [ "$worktree_name" != "@" ]; then
+            load_module router
+            router_export_env "$CURRENT_PROJECT" "$worktree_name" "$port"
+            ready_host="${PWT_HOST:-localhost}"
+        fi
+    fi
+
     # Poll every 0.5s; two ticks per second of budget
     local ticks=$((timeout * 2))
     while :; do
@@ -4407,6 +4476,18 @@ cmd_server_wait() {
             if [ -f "$log_file" ] && grep -qF -- "$log_contains" "$log_file"; then
                 echo -e "${GREEN}Ready:${NC} $worktree_name (log contains: $log_contains)"
                 return 0
+            fi
+        elif [ -n "$ready_path" ]; then
+            if _tcp_port_ready "$port"; then
+                local _why="" _rc=0
+                _why=$(_ready_check "$port" "$ready_host" "$ready_path") || _rc=$?
+                if [ "$_rc" -eq 0 ]; then
+                    echo -e "${GREEN}Ready:${NC} $worktree_name (port $port, $ready_path answers)"
+                    return 0
+                elif [ "$_rc" -eq 1 ]; then
+                    pwt_error "Not ready: $worktree_name: $_why"
+                    return $EXIT_ERROR
+                fi
             fi
         else
             if _tcp_port_ready "$port"; then
@@ -4766,6 +4847,15 @@ cmd_server() {
     [[ "$boot_timeout" =~ ^[0-9]+$ ]] || boot_timeout=120
     export PWT_BOOT_TIMEOUT="$boot_timeout"
     export PWT_BOOT_WATCH_PORT=""
+    # READY_PATH: ready is that page answering, asked with the host the
+    # browser will use (names mode or router host), not the port opening
+    export PWT_BOOT_READY_PATH="" PWT_BOOT_READY_HOST=""
+    PWT_BOOT_READY_PATH=$(_pwtfile_ready_path "$(get_project_pwtfile)")
+    if [ -n "$PWT_BOOT_READY_PATH" ]; then
+        load_module router
+        router_export_env "$CURRENT_PROJECT" "$worktree_name" "$port"
+        PWT_BOOT_READY_HOST="${PWT_HOST:-localhost}"
+    fi
     if has_pwtfile_command "server"; then
         _boot_begin "${CURRENT_PROJECT:-unknown}" "$worktree_name" "$port"
         [ "$_pwtfile_uses_port" = true ] && PWT_BOOT_WATCH_PORT="$port"
@@ -8927,6 +9017,9 @@ Steps (for guided workflows):
 
 Configuration:
   PORT_BASE=4001         First port for worktrees (main app typically uses 4000)
+  READY_PATH=/up         Ready is this page answering (2xx/3xx) with the
+                         worktree's host, not the port opening; a 4xx fails
+                         the boot and says why (default: the port)
   IDLE_FLOOR_MINUTES=2   With router idle_boot_factor: shortest idle window
   IDLE_MAX_MINUTES=30    Longest idle window (overrides router idle_minutes)
   ALIASES=branch,ticket,pr  Router hosts per worktree (none unless listed)

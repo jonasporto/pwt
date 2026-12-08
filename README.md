@@ -212,6 +212,11 @@ pwt server feat-x --names         # or for one run only (info, servers and
   take one label before `.localhost` (`config.hosts << ".myapp.localhost"`),
   Vite needs `server.allowedHosts`. Pass `$PWT_URL` to the app wherever it
   builds absolute links (mailers, OAuth redirect origins).
+- An open port is not a working page when the app refuses the host: a
+  `READY_PATH=/up` line in the Pwtfile makes ready mean that page answering
+  with the worktree's host. A 4xx fails the boot with the status and the
+  host (`pwt wake --wait`, `pwt server wait`, the router's boot page), so a
+  missing allowed host shows up at boot, not as a 403 in the browser.
 - Only host-only cookies are isolated: a cookie set with
   `Domain=myapp.localhost` still reaches every worktree.
 - The names follow the router's `template` and `domain`

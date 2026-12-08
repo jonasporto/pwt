@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A `pwt server --names` run is recorded with the worktree, so `pwt info`,
+  `pwt servers --json` and `pwt wake` give its names URL while it runs
+  instead of `localhost`. Once it stops, the project's `url_provider`
+  holds again; a later start without `--names` records ports.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

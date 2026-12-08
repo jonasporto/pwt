@@ -187,7 +187,8 @@ Go to previous worktree
 Start development server for worktree (runs Pwtfile server command).
 \fB\-\-names\fR serves this run at \fIworktree\fB.\fIproject\fB.localhost:\fIport\fR
 (\fB$PWT_URL\fR), one cookie jar per worktree; \fBpwt config url_provider
-names\fR makes it the project's default. Every
+names\fR makes it the project's default. The run is recorded:
+\fBinfo\fR, \fBservers\fR and \fBwake\fR show its names URL while it runs. Every
 boot is recorded as JSON lines in \fI~/.pwt/state/PROJECT/NAME.boot.jsonl\fR
 (steps \fBboot\fR, \fBspawn\fR, \fBenvironment\fR, \fBlisten\fR, and any
 \fBpwt_step\fR), and the last successful boot is kept as

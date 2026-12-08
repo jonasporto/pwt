@@ -112,6 +112,32 @@ http.get({host: "127.0.0.1", port: Number(port), path: "/", headers: {accept}}, 
     [[ "$output" == *'"wake":"pwt --project test-project wake SLEEP-ONE --wait"'* ]]
 }
 
+@test "a server --names start is recorded: info and servers --json give its names URL while it runs" {
+    "$PWT_BIN" create SLEEP-NAMED HEAD >/dev/null
+    local port i
+    port=$(state_get_port SLEEP-NAMED)
+    "$PWT_BIN" server SLEEP-NAMED --names --bg >/dev/null 2>&1
+    for i in $(seq 1 100); do listening "$port" && break; sleep 0.1; done
+    listening "$port"
+
+    run "$PWT_BIN" info SLEEP-NAMED --json
+    [[ "$output" == *'"url": "http://sleep-named.test-project.localhost:'"$port"'"'* ]]
+    run "$PWT_BIN" servers --json
+    [[ "$output" == *'"url":"http://sleep-named.test-project.localhost:'"$port"'","state":"awake"'* ]]
+    run "$PWT_BIN" wake SLEEP-NAMED
+    [[ "$output" == *"awake: http://sleep-named.test-project.localhost:$port"* ]]
+
+    # One run: once it stops, the project's provider (ports) holds again
+    "$PWT_BIN" sleep SLEEP-NAMED >/dev/null
+    run "$PWT_BIN" servers --all --json
+    [[ "$output" == *'"url":"http://localhost:'"$port"'","state":"asleep"'* ]]
+
+    # A later start without --names records ports
+    "$PWT_BIN" wake SLEEP-NAMED --wait >/dev/null
+    run "$PWT_BIN" info SLEEP-NAMED --json
+    [[ "$output" == *'"url": "http://localhost:'"$port"'"'* ]]
+}
+
 @test "servers --json says booting while the server starts" {
     "$PWT_BIN" create SLEEP-BOOT HEAD >/dev/null
     local port

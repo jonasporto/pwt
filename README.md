@@ -196,7 +196,8 @@ with no proxy and nothing to install:
 
 ```bash
 pwt config url_provider names     # the project's default (ports is the default)
-pwt server feat-x --names         # or for one run only
+pwt server feat-x --names         # or for one run only (info, servers and
+                                  # wake show the names URL while it runs)
 # Open http://feat-x.myapp.localhost:5012
 ```
 

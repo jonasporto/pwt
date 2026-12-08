@@ -383,7 +383,8 @@ Options:
   --no-input      Close stdin and set PWT_AGENT=1
   --names         Serve this run at <worktree>.<project>.localhost:<port>
                   ($PWT_URL), one cookie jar per worktree
-                  (project default: pwt config url_provider names)
+                  (project default: pwt config url_provider names);
+                  info, servers and wake show this URL while it runs
   -h, --help      Show this help
 
 Detection order:

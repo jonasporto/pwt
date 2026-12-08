@@ -4464,7 +4464,8 @@ cmd_server() {
                 echo "  --no-input      Close stdin and set PWT_AGENT=1"
                 echo "  --names         Serve this run at <worktree>.<project>.localhost:<port>"
                 echo "                  (\$PWT_URL), one cookie jar per worktree"
-                echo "                  (project default: pwt config url_provider names)"
+                echo "                  (project default: pwt config url_provider names);"
+                echo "                  info, servers and wake show this URL while it runs"
                 echo "  -h, --help      Show this help"
                 echo ""
                 echo "Detection order:"
@@ -4782,6 +4783,10 @@ cmd_server() {
     fi
 
     events_append "${CURRENT_PROJECT:-unknown}" "$worktree_name" "server_start" "port=$port"
+    # What this run serves as (`--names` is one run): info, servers and wake
+    # describe a running server by it, not by the project's default
+    load_module router
+    router_record_served "${CURRENT_PROJECT:-unknown}" "$worktree_name"
 
     # A --bg server is a job, and _mark_job_stopped emits its server_stop.
     # A foreground server has no job record, so pair the event here or the
@@ -5618,11 +5623,6 @@ cmd_info() {
     # Browser URL: the worktree's name when url_provider=names (or through
     # the router with host routing), else localhost and its port
     local url=""
-    if [[ "$port" =~ ^[0-9]+$ ]]; then
-        load_module router
-        router_export_env "$CURRENT_PROJECT" "$name" "$port"
-        url="${PWT_URL:-http://localhost:$port}"
-    fi
 
     # Server status (check port, not pidfile)
     local server_state="stopped"
@@ -5638,6 +5638,13 @@ cmd_info() {
             server_pid="$first_pid"
             server_status="${GREEN}running${NC} (PID $first_pid)"
         fi
+    fi
+    if [[ "$port" =~ ^[0-9]+$ ]]; then
+        load_module router
+        local _listening=false
+        [ "$server_state" = running ] && _listening=true
+        router_export_env_served "$CURRENT_PROJECT" "$name" "$port" "$_listening"
+        url="${PWT_URL:-http://localhost:$port}"
     fi
 
     # Running background jobs for this worktree (workers, custom)

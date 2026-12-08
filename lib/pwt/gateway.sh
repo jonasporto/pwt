@@ -847,9 +847,11 @@ cmd_wake() {
 	fi
 	port=$(_servers_port_of "$name")
 	load_module router
-	router_export_env "$CURRENT_PROJECT" "$name" "$port"
+	local _listening=false
+	[[ "$port" =~ ^[0-9]+$ ]] && _port_listening_snapshot "$port" && _listening=true
+	router_export_env_served "$CURRENT_PROJECT" "$name" "$port" "$_listening"
 	local url="${PWT_URL:-${port:+http://localhost:$port}}"
-	if [[ "$port" =~ ^[0-9]+$ ]] && _port_listening_snapshot "$port"; then
+	if [ "$_listening" = true ]; then
 		echo "awake: $url"
 		return 0
 	fi
@@ -1046,7 +1048,7 @@ cmd_servers() {
 			[ "$name" = "$gateway_target" ] && marker="${marker}gateway "
 			[ "$name" = "$current" ] && marker="${marker}current "
 			if [ "$show_all" = true ] || [ "$listening" = true ] || [ -n "$job" ] || [ -n "$marker" ]; then
-				router_export_env "$CURRENT_PROJECT" "$name" "$port"
+				router_export_env_served "$CURRENT_PROJECT" "$name" "$port" "$listening"
 				activity=$(router_activity "$CURRENT_PROJECT" "$name")
 				state=$(_servers_state "$listening" "$job")
 				wake=""

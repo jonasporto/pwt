@@ -389,6 +389,32 @@ url_provider() {
 	esac
 }
 
+# `pwt server --names` names one run. The provider a server was started
+# with is kept in the worktree's metadata (served_url_provider), so what
+# describes a running server (info, servers --json, wake) gives the URL it
+# actually serves on; a stopped one shows the project's provider again.
+router_record_served() {
+	local project="$1" wt="$2" file
+	file="$PWT_DIR/state/$project/$wt.meta"
+	[ -f "$file" ] || return 0
+	state_set "$file" served_url_provider "$(url_provider "$project" 2>/dev/null)"
+}
+
+# router_export_env for a server that may be running: listening=true uses
+# the provider its run recorded (unless PWT_URL_PROVIDER says otherwise)
+router_export_env_served() {
+	local project="$1" wt="$2" port="${3:-}" listening="${4:-false}" served=""
+	if [ "$listening" = true ] && [ -z "${PWT_URL_PROVIDER:-}" ]; then
+		served=$(state_get "$PWT_DIR/state/$project/$wt.meta" served_url_provider 2>/dev/null || true)
+	fi
+	if [ -n "$served" ]; then
+		local PWT_URL_PROVIDER="$served"
+		router_export_env "$project" "$wt" "$port"
+	else
+		router_export_env "$project" "$wt" "$port"
+	fi
+}
+
 # Export what the router makes of one instance, for its Pwtfile:
 #   PWT_PUBLIC_PORT   the stable port the router serves this worktree on
 #   PWT_PUBLIC_URL    http://localhost:<PWT_PUBLIC_PORT>

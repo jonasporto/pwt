@@ -416,3 +416,98 @@ http.get({host: "127.0.0.1", port: Number(process.argv[1]), path: "/", headers: 
 ' "$TEST_ROUTER_PORT"
     [[ "$output" == "200 HOST-A|"* ]]
 }
+
+# A websocket upgrade through node; prints the response's status line and
+# X-Pwt-State, then holds the socket open for <hold> seconds
+ws_open() {
+    node -e '
+const net = require("net");
+const [port, hold] = process.argv.slice(1);
+const s = net.connect(Number(port), "127.0.0.1", () =>
+  s.write("GET /cable HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"));
+let buf = "", said = false;
+s.on("data", (d) => {
+  buf += d;
+  if (!said && buf.includes("\r\n\r\n")) {
+    said = true;
+    const state = (/x-pwt-state: *(\S+)/i.exec(buf) || [])[1] || "-";
+    console.log(buf.split("\r\n")[0] + " " + state);
+    setTimeout(() => process.exit(0), Number(hold) * 1000);
+  }
+});
+s.on("close", () => { if (!said) console.log("closed"); process.exit(0); });
+s.on("error", (e) => { console.error(e.message); process.exit(1); });
+' "$1" "${2:-0}"
+}
+
+@test "wake_on accepts any and navigate; any is the default" {
+    run "$PWT_BIN" router config wake_on
+    [ "$output" = "any" ]
+    run "$PWT_BIN" router config wake_on sometimes
+    [ "$status" -eq 2 ]
+    run "$PWT_BIN" router config wake_on navigate
+    [ "$status" -eq 0 ]
+}
+
+@test "wake_on navigate: a websocket alone does not wake a sleeping server" {
+    "$PWT_BIN" create NAV-WS HEAD >/dev/null
+    local port
+    port=$(state_get_port NAV-WS)
+    "$PWT_BIN" router config wake_on navigate >/dev/null
+    start_router
+
+    run ws_open "$((port + 200))"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "HTTP/1.1 503 Service Unavailable asleep" ]]
+    sleep 1
+    ! listening "$port"
+    ! grep -q "wake test-project/NAV-WS" "$PWT_DIR/router/router.log"
+}
+
+@test "wake_on navigate: a navigation wakes the server" {
+    "$PWT_BIN" create NAV-GO HEAD >/dev/null
+    local port
+    port=$(state_get_port NAV-GO)
+    "$PWT_BIN" router config wake_on navigate >/dev/null
+    start_router
+
+    run http_get "$((port + 200))" / "text/html"
+    [[ "$output" == "503 "* ]]
+    wait_for "listening $port" 15
+}
+
+@test "wake_on navigate: an open websocket does not keep a server awake" {
+    "$PWT_BIN" create NAV-IDLE HEAD >/dev/null
+    local port
+    port=$(state_get_port NAV-IDLE)
+    "$PWT_BIN" router config wake_on navigate >/dev/null
+    "$PWT_BIN" router config idle_minutes 0.02 >/dev/null # ~1.2 s
+    start_router
+    http_get "$((port + 200))" / "text/html" >/dev/null || true
+    wait_for "listening $port" 15
+
+    # A tab left open: its websocket stays connected past the idle window
+    ws_open "$((port + 200))" 40 >/dev/null &
+    local ws=$!
+    # Generous under load; the router log says why if it never sleeps
+    wait_for "! listening $port" 30 || {
+        cat "$PWT_DIR/router/router.log"
+        kill "$ws" 2>/dev/null || true
+        false
+    }
+    kill "$ws" 2>/dev/null || true
+}
+
+@test "wake_on any (default): an open websocket keeps the server awake" {
+    "$PWT_BIN" create ANY-IDLE HEAD >/dev/null
+    local port
+    port=$(state_get_port ANY-IDLE)
+    "$PWT_BIN" router config idle_minutes 0.02 >/dev/null
+    start_router
+    http_get "$((port + 200))" / >/dev/null
+    ws_open "$((port + 200))" 4 >/dev/null &
+    local ws=$!
+    sleep 3
+    listening "$port"
+    kill "$ws" 2>/dev/null || true
+}

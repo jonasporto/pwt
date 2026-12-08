@@ -37,7 +37,8 @@ idle_boot_factor	0	Adaptive idle: window = this x the last good boot time, withi
 idle_floor_minutes	2	Shortest adaptive idle window
 max_servers	0	Machine-wide cap on running pwt servers (0 = no cap)
 sleep_veto		Command asked before a server sleeps; non-zero exit keeps it awake
-expose_logs	true	Show the job log tail on the router failure page'
+expose_logs	true	Show the job log tail on the router failure page
+wake_on	any	What wakes a server and keeps it awake: any request, or navigate (a page the person opens; websockets and fetches alone never do)'
 
 _router_dir() {
 	echo "$PWT_DIR/router"
@@ -736,6 +737,12 @@ _router_set_option() {
 			return "$EXIT_USAGE"
 		fi
 		;;
+	wake_on)
+		if [ "$value" != any ] && [ "$value" != navigate ]; then
+			pwt_error "Error: wake_on is any or navigate"
+			return "$EXIT_USAGE"
+		fi
+		;;
 	scheme)
 		if [ "$value" != http ] && [ "$value" != https ]; then
 			pwt_error "Error: scheme is http or https"
@@ -846,6 +853,9 @@ Policy (pwt router config <key> <value>):
                       one is stopped to make room (the main app @ is exempt)
   boot_timeout 120    report a boot failed after 120 s
   hold_seconds 30     how long an API/XHR request waits for a waking server
+  wake_on any         any request wakes and keeps a server awake; navigate:
+                      only a page the person opens (a websocket or a fetch
+                      alone never wakes it nor keeps it awake)
 
 Host routing (off by default): pwt router config host_routing true routes
 <worktree>.<project>.localhost on the router port; a Pwtfile hosts()

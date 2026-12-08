@@ -51,6 +51,7 @@ idle_floor_minutes=2
 max_servers=0
 sleep_veto=
 expose_logs=true
+wake_on=any
 EOF
     )
     [ "$output" = "$expected" ]

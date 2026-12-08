@@ -582,6 +582,14 @@ forwards to it, HTTP and WebSocket, with `X-Forwarded-For/Host/Proto/Port`.
   `IDLE_FLOOR_MINUTES=` and `IDLE_MAX_MINUTES=` lines. `0` (the default)
   keeps the fixed `idle_minutes`. `pwt servers --json` shows each
   `idle_seconds`.
+- **Only a navigation.** `pwt router config wake_on navigate` makes only a
+  page the person opens (Fetch Metadata `Sec-Fetch-Mode: navigate`, or a
+  GET that accepts HTML) wake a server and keep it awake. A tab left open
+  keeps reconnecting its websocket and polling; with `navigate` that alone
+  no longer holds the dev set in memory, and it gets 503 with
+  `X-Pwt-State: asleep` and the wake command instead of waking it. Agents
+  use `pwt wake <wt> --wait`. `any` (the default) keeps every request
+  counting.
 - **Veto.** `pwt router config sleep_veto '<command>'` is asked before any
   sleep (idle stop, cap eviction, `pwt sleep`). It runs with
   `PWT_PROJECT`, `PWT_WORKTREE`, `PWT_WORKTREE_PATH` and `PWT_PORT`; a

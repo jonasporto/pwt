@@ -254,6 +254,9 @@ _pwt_router_keys() {
         'max_servers:Machine-wide cap on running servers'
         'expose_logs:Show log tail on the failure page'
         'sleep_veto:Command asked before a server sleeps'
+        'wake_on:What wakes a server: any or navigate'
+        'idle_boot_factor:Idle window as a multiple of boot time'
+        'idle_floor_minutes:Shortest adaptive idle window'
         'worktree_alias_template:Hostname of a worktree alias'
         'registry_ports:Ports register --port auto picks from'
     )

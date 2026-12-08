@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `pwt router config wake_on navigate`: only a page the person opens
+  (Fetch Metadata `Sec-Fetch-Mode: navigate`, or a GET that accepts HTML)
+  wakes a server and keeps it awake. A tab left open keeps reconnecting its
+  websocket and polling, which kept a dev set in memory for hours; with
+  `navigate` such a request gets 503 with `X-Pwt-State: asleep` and the
+  wake command instead. The default `any` keeps every request counting.
+
 ### Fixed
 - A `pwt server --names` run is recorded with the worktree, so `pwt info`,
   `pwt servers --json` and `pwt wake` give its names URL while it runs

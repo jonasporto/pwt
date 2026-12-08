@@ -231,7 +231,9 @@ pwt servers stop TICKET-123      # stop its background server
   `asleep`) and gives the `wake` command. To use one: `pwt wake <wt> --wait`
   (returns when it listens), never a sleep-and-poll loop.
 - A 503 with `X-Pwt-State: booting` is a server starting, not a bug: retry
-  after `Retry-After`, or run the command in the body.
+  after `Retry-After`, or run the command in the body. `X-Pwt-State:
+  asleep` means the router only wakes on a page a person opens (`wake_on
+  navigate`): run `pwt wake <wt> --wait` first.
 - `pwt sleep <wt>` exits 4 with a reason when the worktree is busy or the
   machine's `sleep_veto` keeps it awake. Report the reason; use `--force`
   only on a server you started.

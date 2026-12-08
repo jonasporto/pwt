@@ -210,6 +210,11 @@ A project may give worktrees more names (Pwtfile `ALIASES=branch,ticket,pr`):
 `X-Pwt-State: ambiguous` means two worktrees claim that name; use the own
 URL of the one you mean.
 
+A tool that runs something per change can register it by name instead of
+picking ports: `pwt router register <change>.<app> --port auto --start <cmd>
+--cwd <dir> --json`, then `pwt router open <name> --print` for the link.
+Unregister it when the change is gone.
+
 ## Servers that sleep: the router
 
 When the user runs `pwt router`, every worktree has a stable public port

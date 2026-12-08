@@ -27,6 +27,7 @@ alias_template	{alias}.{worktree}.{project}	Hostname of a Pwtfile hosts() alias
 main_template	{project}	Hostname of the main app (@)
 main_alias_template	{alias}.{project}	Alias hostname of the main app
 worktree_alias_template	{alias}.{project}	Hostname of a worktree alias (Pwtfile ALIASES=, aliases())
+registry_ports	6400-6999	Ports `pwt router register --port auto` picks from
 scheme	http	Scheme used in PWT_URL (https behind a TLS proxy)
 public_port		Port shown in PWT_URL (default: router port for http, none for https)
 hold_seconds	30	How long a non-HTML request waits for a waking server
@@ -177,6 +178,17 @@ _router_rows() {
 				"$(printf '%s\n' "$wt_aliases" | awk -F'\t' -v w="$wt" '$1 == w { print $2; exit }')"
 		done
 	done
+	# Names other tools registered (pwt router register): no Pwtfile, so
+	# the router-wide idle window
+	local reg name rport idle
+	idle=$(_router_idle_window "$(_router_get idle_minutes) 0 0" @registry -)
+	for reg in "$(_router_registry_dir)"/*.reg; do
+		[ -f "$reg" ] || continue
+		name=$(state_get "$reg" name)
+		rport=$(state_get "$reg" port)
+		[ -n "$name" ] && [[ "$rport" =~ ^[0-9]+$ ]] || continue
+		printf '%s\t%s\t%s\t\t%s\t\n' "$ROUTER_REGISTRY" "$name" "$rport" "$idle"
+	done
 }
 
 # Duration of the last good boot of <project>/<wt>, in ms (empty if none):
@@ -287,6 +299,14 @@ _router_render() {
 		BEGIN {
 			d = tolower(domain)
 			for (i = 1; i < 128; i++) ord[sprintf("%c", i)] = i
+		}
+		NF >= 3 && $1 == "@registry" {
+			pub = $3 + offset
+			if ($3 + 0 <= 0 || pub > 65535) pub = ""
+			host = tolower($2)
+			if (d != "") host = host "." d
+			print host, $1, $2, $3, "", "", pub, $5
+			next
 		}
 		NF >= 3 {
 			pub = $3 + offset
@@ -1065,6 +1085,298 @@ _router_discover_cmd() {
 	echo "$wt"
 }
 
+# ------------------------------------------------------------
+# Registered names: other tools behind the router
+# ------------------------------------------------------------
+#
+# A tool that runs something per change (a review app, an agent runner)
+# registers it by name instead of owning a port and a proxy of its own:
+#   pwt router register chg-42.myapp --port auto --start '<cmd>' --cwd <dir>
+# The name is the host before the router's domain. Its process runs as a pwt
+# server job of the pseudo-project @registry, so wake on request, idle stop,
+# the cap, the busy check and sleep_veto treat it as any worktree's server.
+ROUTER_REGISTRY="@registry"
+
+_router_registry_dir() {
+	echo "$PWT_DIR/router/registry"
+}
+
+_router_registry_file() {
+	echo "$(_router_registry_dir)/$1.reg"
+}
+
+# A registered name: dot-separated host labels, lowercase [a-z0-9-]
+_router_valid_name() {
+	[[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$ ]]
+}
+
+# A free port for --port auto: in registry_ports, not registered, not
+# allocated to a worktree, not listening
+_router_registry_free_port() {
+	local range lo hi p reg taken
+	range=$(_router_get registry_ports)
+	lo="${range%-*}"
+	hi="${range#*-}"
+	[[ "$lo" =~ ^[0-9]+$ ]] && [[ "$hi" =~ ^[0-9]+$ ]] || return 1
+	taken=" "
+	for reg in "$(_router_registry_dir)"/*.reg; do
+		[ -f "$reg" ] && taken+="$(state_get "$reg" port) "
+	done
+	taken+="$(cat "$PWT_DIR"/state/*/*.meta 2>/dev/null | sed -n 's/^port=//p' | tr '\n' ' ')"
+	for ((p = lo; p <= hi; p++)); do
+		case "$taken" in *" $p "*) continue ;; esac
+		(exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null && continue
+		echo "$p"
+		return 0
+	done
+	return 1
+}
+
+_router_registered_url() {
+	local domain host
+	domain=$(_router_get domain)
+	host="$1${domain:+.$domain}"
+	_router_url "$host"
+}
+
+# pwt router register <name> --port N|auto [--start CMD] [--cwd DIR] [--json]
+_router_register_cmd() {
+	local name="" port="" start="" cwd="" json=false
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--port)
+			port="${2:-}"
+			shift 2 || shift
+			continue
+			;;
+		--start)
+			start="${2:-}"
+			shift 2 || shift
+			continue
+			;;
+		--cwd)
+			cwd="${2:-}"
+			shift 2 || shift
+			continue
+			;;
+		--json) json=true ;;
+		-h | --help)
+			echo "Usage: pwt router register <name> --port <N|auto> [--start <cmd>] [--cwd <dir>] [--json]"
+			echo ""
+			echo "Put something another tool runs behind the router as <name>.<domain>"
+			echo "(chg-42.myapp -> http://chg-42.myapp.localhost:<router port>)."
+			echo "  --port auto   Pick a free port in registry_ports"
+			echo "  --start CMD   Started (sh -c, in --cwd, with PORT) on the first request;"
+			echo "                idle stop, the cap and sleep_veto apply as to worktrees"
+			echo "See also: pwt router open|wake|sleep|unregister <name>"
+			return 0
+			;;
+		-*)
+			pwt_error "Unknown option: $1"
+			return "$EXIT_USAGE"
+			;;
+		*) name="$1" ;;
+		esac
+		shift
+	done
+	if [ -z "$name" ] || ! _router_valid_name "$name"; then
+		pwt_error "Error: name must be host labels, lowercase [a-z0-9-] joined by dots (got '${name}')"
+		return "$EXIT_USAGE"
+	fi
+	if [ "$port" = auto ]; then
+		port=$(_router_registry_free_port) || {
+			pwt_error "Error: no free port in registry_ports ($(_router_get registry_ports))"
+			return "$EXIT_CONFLICT"
+		}
+	elif ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+		pwt_error "Error: --port takes a port number or auto"
+		return "$EXIT_USAGE"
+	fi
+	local reg other
+	for reg in "$(_router_registry_dir)"/*.reg; do
+		[ -f "$reg" ] || continue
+		other=$(state_get "$reg" name)
+		[ "$other" != "$name" ] && [ "$(state_get "$reg" port)" = "$port" ] && {
+			pwt_error "Error: port $port is already registered as $other"
+			return "$EXIT_CONFLICT"
+		}
+	done
+	if [ -n "$cwd" ]; then
+		[ -d "$cwd" ] || {
+			pwt_error "Error: --cwd $cwd is not a directory"
+			return "$EXIT_USAGE"
+		}
+		cwd=$(cd "$cwd" && pwd -P)
+	fi
+	mkdir -p "$(_router_registry_dir)"
+	reg=$(_router_registry_file "$name")
+	: >"$reg.tmp.$$"
+	state_set "$reg.tmp.$$" name "$name"
+	state_set "$reg.tmp.$$" port "$port"
+	state_set "$reg.tmp.$$" start "$start"
+	state_set "$reg.tmp.$$" cwd "$cwd"
+	state_set "$reg.tmp.$$" registered_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	mv "$reg.tmp.$$" "$reg"
+	local url domain
+	domain=$(_router_get domain)
+	url=$(_router_registered_url "$name")
+	if [ "$json" = true ]; then
+		printf '{"name":%s,"host":%s,"port":%s,"url":%s,"start":%s}\n' "$(json_str "$name")" \
+			"$(json_str "$name${domain:+.$domain}")" "$port" "$(json_str "$url")" "$(json_str_or_null "$start")"
+	else
+		echo "registered: $name -> port $port"
+		echo "  url: $url"
+		[ -n "$start" ] || echo "  no --start: run it yourself on port $port" >&2
+	fi
+}
+
+_router_require_registered() {
+	local reg
+	reg=$(_router_registry_file "$1")
+	[ -f "$reg" ] || {
+		pwt_error "Error: $1 is not registered (pwt router register $1 --port auto --start <cmd>)"
+		return "$EXIT_NOT_FOUND"
+	}
+	echo "$reg"
+}
+
+# pwt router wake <name> [--wait]: start a registered name's command
+_router_registered_wake() {
+	local name="" wait=false reg port start cwd url
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--wait) wait=true ;;
+		-*)
+			pwt_error "Unknown option: $1"
+			return "$EXIT_USAGE"
+			;;
+		*) name="$1" ;;
+		esac
+		shift
+	done
+	reg=$(_router_require_registered "$name") || return $?
+	port=$(state_get "$reg" port)
+	start=$(state_get "$reg" start)
+	cwd=$(state_get "$reg" cwd)
+	url=$(_router_registered_url "$name")
+	if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+		echo "awake: $url"
+		return 0
+	fi
+	if [ -z "$start" ]; then
+		pwt_error "Error: $name was registered with no --start; run it yourself on port $port"
+		return "$EXIT_NOT_FOUND"
+	fi
+	load_module jobs
+	_init_jobs_dir
+	if ! check_duplicate_job "$name" server >/dev/null 2>&1; then
+		local id log pid pgid
+		id=$(_generate_job_id "$name" server)
+		log="$PWT_JOBS_DIR/$id.log"
+		pid=$(cd "${cwd:-$HOME}" && PORT="$port" PWT_PORT="$port" PWT_URL="$url" \
+			_pwt_daemonize "$log" truncate /bin/sh -c "$start") || pid=""
+		[[ "$pid" =~ ^[0-9]+$ ]] || {
+			pwt_error "Error: $name did not start (see $log)"
+			return "$EXIT_ERROR"
+		}
+		pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+		[ "$pgid" = "$pid" ] || pgid=""
+		_save_job "$id" "$pid" "$pgid" server "$name" "$ROUTER_REGISTRY" "$log"
+	fi
+	if [ "$wait" = true ]; then
+		local i timeout
+		timeout=$(_router_get boot_timeout)
+		for ((i = 0; i < ${timeout:-120} * 10; i++)); do
+			(exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && {
+				echo "awake: $url"
+				return 0
+			}
+			sleep 0.1
+		done
+		pwt_error "Error: $name not listening on port $port after ${timeout}s"
+		return "$EXIT_TIMEOUT"
+	fi
+	echo "booting: $url"
+}
+
+# pwt router sleep <name> [--idle]: stop a registered name's process
+_router_registered_sleep() {
+	local name="" idle=false reg veto rc=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--idle) idle=true ;;
+		-*)
+			pwt_error "Unknown option: $1"
+			return "$EXIT_USAGE"
+			;;
+		*) name="$1" ;;
+		esac
+		shift
+	done
+	reg=$(_router_require_registered "$name") || return $?
+	if [ "$idle" = true ]; then
+		if _router_instance_busy "$ROUTER_REGISTRY" "$name"; then
+			pwt_error "Busy: $name has a request in flight; not stopping"
+			return "$EXIT_CONFLICT"
+		fi
+		if veto=$(router_sleep_vetoed "$ROUTER_REGISTRY" "$name"); then
+			pwt_error "Kept awake: $name ($veto)"
+			return "$EXIT_CONFLICT"
+		fi
+	fi
+	router_stop_instance "$ROUTER_REGISTRY" "$name" >/dev/null || rc=$?
+	[ "$rc" -eq 0 ] || [ "$rc" -eq "$EXIT_NOT_FOUND" ] || return "$rc"
+	echo "asleep: $name"
+}
+
+# pwt router unregister <name>
+_router_unregister_cmd() {
+	local reg
+	reg=$(_router_require_registered "${1:-}") || return $?
+	router_stop_instance "$ROUTER_REGISTRY" "$1" >/dev/null 2>&1 || true
+	rm -f "$reg"
+	echo "unregistered: $1"
+}
+
+# pwt router open <name|worktree> [--print]: the URL, opened in a browser
+# unless --print (or nothing here opens URLs)
+_router_open_cmd() {
+	local target="" print=false url="" name
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--print) print=true ;;
+		-*)
+			pwt_error "Unknown option: $1"
+			return "$EXIT_USAGE"
+			;;
+		*) target="$1" ;;
+		esac
+		shift
+	done
+	[ -n "$target" ] || {
+		pwt_error "Usage: pwt router open <name|worktree> [--print]"
+		return "$EXIT_USAGE"
+	}
+	if [ -f "$(_router_registry_file "$target")" ]; then
+		url=$(_router_registered_url "$target")
+	elif [ -n "${CURRENT_PROJECT:-}" ] && name=$(basename "$(resolve_worktree_path "$target" 2>/dev/null)" 2>/dev/null) &&
+		[ -n "$name" ] && [ -f "$PWT_DIR/state/$CURRENT_PROJECT/$name.meta" ]; then
+		router_export_env "$CURRENT_PROJECT" "$name" "$(get_metadata "$name" port)"
+		url="${PWT_URL:-$PWT_PUBLIC_URL}"
+	fi
+	[ -n "$url" ] || {
+		pwt_error "Error: no registered name or worktree called $target"
+		return "$EXIT_NOT_FOUND"
+	}
+	echo "$url"
+	[ "$print" = true ] && return 0
+	if command -v open >/dev/null 2>&1; then
+		open "$url" >/dev/null 2>&1 || true
+	elif command -v xdg-open >/dev/null 2>&1; then
+		xdg-open "$url" >/dev/null 2>&1 || true
+	fi
+}
+
 # pwt router aliases [--refresh] [--json]: every worktree alias and where
 # it goes; --refresh asks the forges for pull requests first
 _router_aliases_cmd() {
@@ -1162,6 +1474,21 @@ cmd_router() {
 		;;
 	resolve)
 		_router_resolve_cmd "$@"
+		;;
+	register)
+		_router_register_cmd "$@"
+		;;
+	unregister)
+		_router_unregister_cmd "$@"
+		;;
+	open)
+		_router_open_cmd "$@"
+		;;
+	wake)
+		_router_registered_wake "$@"
+		;;
+	sleep)
+		_router_registered_sleep "$@"
 		;;
 	discover)
 		_router_discover_cmd "$@"

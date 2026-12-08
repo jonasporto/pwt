@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   button posted back with the router's token, same origin) or `auto` (a
   navigation the person made: never a request from another site). Default
   `off`.
+- Registered names: `pwt router register <name> --port N|auto [--start CMD]
+  [--cwd DIR]` puts something another tool runs behind the router as
+  `<name>.<domain>`, with no git worktree; its process is a pwt job, so
+  wake on request, idle stop, the cap and `sleep_veto` apply. With
+  `pwt router open|wake|sleep|unregister <name>` and the `registry_ports`
+  setting (6400-6999).
 - Host labels longer than 63 characters (the DNS limit) keep 56 characters
   plus a stable 6-hex hash, for names mode and router host routing alike.
   The truncation scheme follows Portless (vercel-labs/portless,

@@ -222,6 +222,11 @@ _pwt_router_actions() {
         'aliases:List worktree aliases (--refresh: ask the forge for PRs)'
         'resolve:Which branches a ticket, pr-N or branch name points to'
         'discover:Create the worktree for a resolved branch'
+        'register:Put another tool behind the router by name'
+        'unregister:Remove a registered name'
+        'open:Open (or --print) the URL of a name or worktree'
+        'wake:Start a registered name (--wait)'
+        'sleep:Stop a registered name'
         'url:Print a worktree URL through the router'
         'config:Show or change router settings'
         'logs:Show router log'
@@ -250,6 +255,7 @@ _pwt_router_keys() {
         'expose_logs:Show log tail on the failure page'
         'sleep_veto:Command asked before a server sleeps'
         'worktree_alias_template:Hostname of a worktree alias'
+        'registry_ports:Ports register --port auto picks from'
     )
     _describe 'key' keys
 }

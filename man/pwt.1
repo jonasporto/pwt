@@ -293,6 +293,17 @@ making it current. The router does this on a request only when the Pwtfile
 says \fBDISCOVERY_CREATE=confirm\fR (a button on its page) or \fBauto\fR (a
 navigation the person made; never a request from another site).
 .TP
+.B router register \fINAME\fR \fB\-\-port\fR \fIN\fR|\fBauto\fR [\fB\-\-start\fR \fICMD\fR] [\fB\-\-cwd\fR \fIDIR\fR] [\fB\-\-json\fR]
+Put something another tool runs behind the router as \fINAME\fR.\fIdomain\fR
+(dot-separated host labels, e.g. chg\-42.myapp). \fB\-\-port auto\fR picks a
+free port in \fBregistry_ports\fR. \fB\-\-start\fR is run (sh \-c, in
+\fB\-\-cwd\fR, with \fBPORT\fR) on the first request; idle stop, the cap and
+\fBsleep_veto\fR apply as to worktrees.
+.TP
+.B router open \fINAME\fR|\fIWORKTREE\fR [\fB\-\-print\fR], \fBrouter wake \fINAME\fR [\fB\-\-wait\fR], \fBrouter sleep \fINAME\fR, \fBrouter unregister \fINAME\fR
+Print and open the URL of a registered name or a worktree; start, stop or
+remove a registered name.
+.TP
 .B router url \fR[\fINAME\fR|\fB@\fR]
 Print a worktree's URL through the router.
 .TP

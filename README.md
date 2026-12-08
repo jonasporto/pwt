@@ -659,6 +659,25 @@ pwt router discover abc-123.myapp.localhost --create fix/ABC-123-cart
   `X-Pwt-State: undiscovered` and what was tried.
 - New worktrees are never made current.
 
+### Registered names: other tools behind the router
+
+A tool that runs something per change (a review app, an agent runner)
+can put it behind the router by name instead of owning ports and a proxy:
+
+```bash
+pwt router register chg-42.myapp --port auto --start 'bin/serve' --cwd /path/to/copy --json
+# {"name":"chg-42.myapp","host":"chg-42.myapp.localhost","port":6400,
+#  "url":"http://chg-42.myapp.localhost:7600","start":"bin/serve"}
+pwt router open chg-42.myapp --print   # the URL ("see it running")
+pwt router wake chg-42.myapp --wait    # start it now; --start gets $PORT
+pwt router sleep chg-42.myapp
+pwt router unregister chg-42.myapp     # when the change is gone
+```
+
+The first request starts `--start` (`sh -c`, in `--cwd`, with `PORT`), and
+idle stop, the server cap and `sleep_veto` treat it like any worktree's
+server. Without `--start` the tool runs it itself on the port it got.
+
 TLS stays outside pwt: put a TLS proxy or tunnel in front of a public port.
 Routing by host name on the router's own port (`<worktree>.<project>.localhost`,
 with extra names from a Pwtfile `hosts()` function) is available behind

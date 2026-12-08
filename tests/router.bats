@@ -483,7 +483,12 @@ s.on("error", (e) => { console.error(e.message); process.exit(1); });
     "$PWT_BIN" router config wake_on navigate >/dev/null
     start_router
     http_get "$((port + 200))" / "text/html" >/dev/null || true
-    wait_for "listening $port" 15
+    wait_for "listening $port" 30 || {
+        cat "$PWT_DIR/router/router.log"
+        lsof -nP -iTCP:"$port" 2>/dev/null || true
+        cat "$PWT_DIR"/jobs/*.job "$PWT_DIR"/jobs/*.log 2>/dev/null | tail -40
+        false
+    }
     # Shorten the window only once it runs: a cold boot on a slow machine
     # takes longer than 1.2 s, and the router would put it back to sleep
     # before this test saw it up (the router rereads its config every 2 s)

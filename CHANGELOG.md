@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Added
 - `pwt router register <name> --socket <path>`: a registered name served on
   a unix socket instead of a port (`--start` gets `$SOCKET`; a stale socket

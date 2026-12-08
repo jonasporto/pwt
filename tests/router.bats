@@ -481,17 +481,12 @@ s.on("error", (e) => { console.error(e.message); process.exit(1); });
     local port
     port=$(state_get_port NAV-IDLE)
     "$PWT_BIN" router config wake_on navigate >/dev/null
+    # Started directly (waking by navigation is the test above); a page
+    # through the router then makes it a routed server
+    "$PWT_BIN" server NAV-IDLE --bg --progress json >/dev/null
     start_router
-    http_get "$((port + 200))" / "text/html" >/dev/null || true
-    wait_for "listening $port" 30 || {
-        cat "$PWT_DIR/router/router.log"
-        lsof -nP -iTCP:"$port" 2>/dev/null || true
-        cat "$PWT_DIR"/jobs/*.job "$PWT_DIR"/jobs/*.log 2>/dev/null | tail -40
-        false
-    }
-    # Shorten the window only once it runs: a cold boot on a slow machine
-    # takes longer than 1.2 s, and the router would put it back to sleep
-    # before this test saw it up (the router rereads its config every 2 s)
+    run http_get "$((port + 200))" / "text/html"
+    [[ "$output" == "200 "* ]]
     "$PWT_BIN" router config idle_minutes 0.02 >/dev/null # ~1.2 s
 
     # A tab left open: its websocket stays connected past the idle window

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Added
 - Names mode: `pwt config url_provider names` (or `pwt server --names` for
   one run) serves each worktree at `http://<worktree>.<project>.localhost:<port>`,

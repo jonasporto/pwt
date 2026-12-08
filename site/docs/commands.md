@@ -749,6 +749,7 @@ Checks performed:
   - PWT directory structure
   - Leftover legacy state backups (*.v1.bak)
   - Project configurations
+  - Names (names mode or router host routing): resolve to loopback
   - Worktree integrity
 ```
 

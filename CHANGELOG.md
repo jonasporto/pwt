@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `pwt doctor` checks, when a project uses names (names mode or router host
+  routing), that its `*.<project>.localhost` names resolve to loopback with
+  the system resolver: browsers do it on their own, but curl, agents and
+  test runners ask the system, which may not.
 - A Pwtfile's `READY_PATH=/up` line: a server is ready when that page
   answers (2xx/3xx) with the host the browser will use (`$PWT_HOST` in
   names mode or with router host routing), not when its port opens. A 4xx

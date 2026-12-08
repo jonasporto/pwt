@@ -8090,6 +8090,50 @@ cmd_skill() {
     return 0
 }
 
+# First address the system resolver gives for <host> (what curl and test
+# runners see), or empty. getent (Linux), dscacheutil (macOS), else node.
+_resolve_host_addr() {
+    local host="$1" addr=""
+    if command -v getent >/dev/null 2>&1; then
+        addr=$(getent ahosts "$host" 2>/dev/null | awk 'NR == 1 { print $1 }')
+    elif command -v dscacheutil >/dev/null 2>&1; then
+        addr=$(dscacheutil -q host -a name "$host" 2>/dev/null | awk '/^ip(v6)?_address:/ { print $2; exit }')
+    elif command -v node >/dev/null 2>&1; then
+        addr=$(node -e 'require("dns").lookup(process.argv[1], (e, a) => { if (!e) console.log(a) })' "$host" 2>/dev/null)
+    fi
+    echo "$addr"
+}
+
+# doctor: does a name of this project resolve to loopback? A synthetic
+# label is enough: *.localhost is resolved as a whole zone or not at all.
+_doctor_names_loopback() {
+    local project="$1" domain host addr
+    domain=$(_router_get domain)
+    case "$domain" in
+        localhost | *.localhost) ;;
+        *)
+            echo -e "${GREEN}✓${NC} Names: under $domain (not *.localhost: your DNS decides)"
+            return 0
+            ;;
+    esac
+    host="pwt-doctor.$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-\n' '-').$domain"
+    addr=$(_resolve_host_addr "$host")
+    case "$addr" in
+        127.* | ::1)
+            echo -e "${GREEN}✓${NC} Names: *.${host#pwt-doctor.} resolves to loopback ($addr)"
+            ;;
+        "")
+            echo -e "${YELLOW}⚠${NC}  Names: $host does not resolve on this machine"
+            echo "    Browsers still open it; curl and agents may not. Fix: a resolver that maps"
+            echo "    *.localhost to loopback (systemd-resolved, dnsmasq) or 127.0.0.1 lines in /etc/hosts"
+            ;;
+        *)
+            echo -e "${YELLOW}⚠${NC}  Names: $host resolves to $addr, not loopback"
+            echo "    Something maps *.localhost elsewhere. Fix: remove that mapping (/etc/hosts, your DNS)"
+            ;;
+    esac
+}
+
 cmd_doctor() {
     # Handle --help
     if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
@@ -8103,6 +8147,7 @@ cmd_doctor() {
         echo "  - PWT directory structure"
         echo "  - Leftover legacy state backups (*.v1.bak)"
         echo "  - Project configurations"
+        echo "  - Names (names mode or router host routing): resolve to loopback"
         echo "  - Worktree integrity"
         return 0
     fi
@@ -8291,6 +8336,14 @@ cmd_doctor() {
             # `set -e -o pipefail` that status would abort the rest of
             # doctor (editor config, worktree integrity, the summary).
             run_pwtfile "doctor" 2>&1 | sed 's/^/  /' || true
+        fi
+
+        # Names mode or router host routing: browsers resolve *.localhost to
+        # loopback on their own, but curl, agents and test runners ask the
+        # system resolver, which may not (musl, some Linux setups)
+        load_module router
+        if [ "$(url_provider "$CURRENT_PROJECT" 2>/dev/null)" = names ] || [ "$(_router_get host_routing)" = true ]; then
+            _doctor_names_loopback "$CURRENT_PROJECT"
         fi
 
         # Check editor config

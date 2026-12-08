@@ -252,3 +252,40 @@ _second_install() {
         return 1
     }
 }
+
+# ============================================
+# doctor: names resolve to loopback
+# ============================================
+
+# A resolver stub first on PATH: getent prints <addr> for any name
+stub_resolver() {
+    mkdir -p "$TEST_TEMP_DIR/stubs"
+    printf '#!/bin/sh\necho "%s       STREAM $3"\n' "$1" >"$TEST_TEMP_DIR/stubs/getent"
+    chmod +x "$TEST_TEMP_DIR/stubs/getent"
+    export PATH="$TEST_TEMP_DIR/stubs:$PATH"
+}
+
+@test "doctor says nothing about names while the project uses ports" {
+    cd "$TEST_REPO"
+    run "$PWT_BIN" doctor
+    [[ "$output" != *"Names:"* ]]
+}
+
+@test "doctor with names on: the names resolve to loopback" {
+    cd "$TEST_REPO"
+    "$PWT_BIN" config url_provider names >/dev/null
+    stub_resolver 127.0.0.1
+    run "$PWT_BIN" doctor
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Names: *.test-project.localhost resolves to loopback"* ]]
+}
+
+@test "doctor with names on: a name that does not resolve to loopback is a warning with the fix" {
+    cd "$TEST_REPO"
+    "$PWT_BIN" config url_provider names >/dev/null
+    stub_resolver 10.1.2.3
+    run "$PWT_BIN" doctor
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Names: "*"test-project.localhost resolves to 10.1.2.3, not loopback"* ]]
+    [[ "$output" == *"/etc/hosts"* ]]
+}

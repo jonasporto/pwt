@@ -259,6 +259,9 @@ idle_seconds_of() {
     local port now
     port=$(state_get_port IDLE-ADAPT)
     "$PWT_BIN" wake IDLE-ADAPT --wait >/dev/null
+    # The job's watcher records the real boot just after the port opens;
+    # let it finish, or it lands after the 2 s boot recorded below
+    wait_for "grep -q '\"step\":\"boot\",\"state\":\"done\"' '$PWT_DIR/state/test-project/IDLE-ADAPT.boot.jsonl'" 10
     record_boot IDLE-ADAPT 2000 # 2 s x 60 = 120 s
     "$PWT_BIN" router config idle_minutes 30 >/dev/null
     "$PWT_BIN" router config idle_boot_factor 60 >/dev/null

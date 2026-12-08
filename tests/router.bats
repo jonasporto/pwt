@@ -293,7 +293,8 @@ setTimeout(() => { console.error("timeout: " + buf); process.exit(1); }, 20000);
     run http_get "$((routed + 200))" /
     [[ "$output" == "200 "* ]]
     wait_for "! listening $routed" 15
-    wait_for "grep -q 'idle stop test-project/IDLE-ROUTED' '$PWT_DIR/router/router.log'" 5
+    # "idle stop <wt> after": the success line ("... skipped" is a retry later)
+    wait_for "grep -q 'idle stop test-project/IDLE-ROUTED after' '$PWT_DIR/router/router.log'" 15
     listening "$direct"
     grep -q $'\tserver_idle_stop\t' "$PWT_DIR/events.log"
 }

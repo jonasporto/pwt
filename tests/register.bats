@@ -181,3 +181,35 @@ http.get({ host: "127.0.0.1", port: Number(process.argv[1]), path: "/", headers:
     run "$PWT_BIN" servers --all --json
     [[ "$output" == *'"name":"TOUCH-WT"'*'"last_request_epoch":'[0-9]* ]]
 }
+
+@test "register --socket: the router reaches a server on a unix socket by name" {
+    local sock="$TEST_TEMP_DIR/run/chg-20.sock"
+    mkdir -p "$TEST_TEMP_DIR/run"
+    local cmd='exec node -e "require(\"http\").createServer((q, r) => r.end(\"via socket \" + q.headers.host)).listen(process.env.SOCKET)"'
+    run "$PWT_BIN" router register chg-20.myapp --socket "$sock" --start "$cmd" --cwd "$TEST_APP" --json
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'"port":null'*'"socket":"'"$sock"'"'* ]]
+    run "$PWT_BIN" router routes --porcelain
+    [[ "$output" == *$'chg-20.myapp.localhost\t@registry\tchg-20.myapp\tunix:'"$sock"* ]]
+
+    "$PWT_BIN" router up >/dev/null
+    "$PWT_BIN" router config hold_seconds 15 >/dev/null
+    run get_host chg-20.myapp.localhost
+    [[ "$output" == "200 - via socket chg-20.myapp.localhost"* ]]
+    [ -S "$sock" ]
+
+    run "$PWT_BIN" router sleep chg-20.myapp
+    [ "$status" -eq 0 ]
+    # A stale socket file left behind does not stop the next start
+    run "$PWT_BIN" router wake chg-20.myapp --wait
+    [ "$status" -eq 0 ]
+    run get_host chg-20.myapp.localhost
+    [[ "$output" == "200 - via socket"* ]]
+}
+
+@test "register takes --port or --socket, not both, and a relative socket is refused" {
+    run "$PWT_BIN" router register chg-21.myapp --port auto --socket "$TEST_TEMP_DIR/x.sock"
+    [ "$status" -eq 2 ]
+    run "$PWT_BIN" router register chg-21.myapp --socket rel.sock
+    [ "$status" -eq 2 ]
+}

@@ -693,6 +693,12 @@ The first request starts `--start` (`sh -c`, in `--cwd`, with `PORT`), and
 idle stop, the server cap and `sleep_veto` treat it like any worktree's
 server. Without `--start` the tool runs it itself on the port it got.
 
+`--socket /abs/path.sock` instead of `--port` serves the name on a unix
+socket: `--start` gets `$SOCKET`, nothing else on the machine can take the
+address, and a socket file a dead process left behind is removed before
+the next start. Ports stay the default, since browsers, agents and test
+runners talk to ports.
+
 Idle stop only counts traffic through the router, so a name started with
 `wake` or `open` and never visited would run forever. `--idle-from start`
 starts its idle clock when it starts, and `pwt router touch <name|worktree>`

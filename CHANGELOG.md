@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `pwt router register <name> --socket <path>`: a registered name served on
+  a unix socket instead of a port (`--start` gets `$SOCKET`; a stale socket
+  file is removed before a start). Ports stay the default.
 - Remote mode, opt-in: `pwt router config remote true` for a router on a
   server behind a TLS proxy that authenticates people. A `listen` address
   outside loopback then needs `trusted_proxies` (IPs or IPv4 CIDRs) and the

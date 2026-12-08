@@ -208,7 +208,9 @@ _router_rows() {
 		[ -f "$reg" ] || continue
 		name=$(state_get "$reg" name)
 		rport=$(state_get "$reg" port)
-		[ -n "$name" ] && [[ "$rport" =~ ^[0-9]+$ ]] || continue
+		# A unix socket travels in the port column as unix:<path>
+		[ -n "$(state_get "$reg" socket)" ] && rport="unix:$(state_get "$reg" socket)"
+		[ -n "$name" ] && [[ "$rport" =~ ^([0-9]+|unix:/.+)$ ]] || continue
 		printf '%s\t%s\t%s\t\t%s\t\n' "$ROUTER_REGISTRY" "$name" "$rport" "$idle"
 	done
 }
@@ -946,6 +948,7 @@ Commands:
   resolve <host> [--json]          What a name no route answers to would find
   discover <host> --create <br>    Make the worktree a name resolves to
   register <name> --port N|auto    Put another tool behind the router by name
+           (or --socket PATH: a unix socket)
            [--start CMD] [--cwd DIR] [--idle-from request|start]
   open|wake|sleep|unregister <name>  Drive a registered name
   touch <name|worktree>            Count now as a request (starts the idle clock)
@@ -1290,11 +1293,16 @@ _router_registered_url() {
 
 # pwt router register <name> --port N|auto [--start CMD] [--cwd DIR] [--json]
 _router_register_cmd() {
-	local name="" port="" start="" cwd="" json=false idle_from=request
+	local name="" port="" socket="" start="" cwd="" json=false idle_from=request
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--port)
 			port="${2:-}"
+			shift 2 || shift
+			continue
+			;;
+		--socket)
+			socket="${2:-}"
 			shift 2 || shift
 			continue
 			;;
@@ -1315,12 +1323,14 @@ _router_register_cmd() {
 			;;
 		--json) json=true ;;
 		-h | --help)
-			echo "Usage: pwt router register <name> --port <N|auto> [--start <cmd>] [--cwd <dir>]"
+			echo "Usage: pwt router register <name> --port <N|auto>|--socket <path> [--start <cmd>] [--cwd <dir>]"
 			echo "                           [--idle-from request|start] [--json]"
 			echo ""
 			echo "Put something another tool runs behind the router as <name>.<domain>"
 			echo "(chg-42.myapp -> http://chg-42.myapp.localhost:<router port>)."
 			echo "  --port auto   Pick a free port in registry_ports"
+			echo "  --socket PATH Serve on a unix socket instead (absolute path; --start gets"
+			echo "                \$SOCKET). Nothing else on the machine can take it."
 			echo "  --start CMD   Started (sh -c, in --cwd, with PORT) on the first request;"
 			echo "                idle stop, the cap and sleep_veto apply as to worktrees"
 			echo "  --idle-from   request (default): the idle clock starts at the first request"
@@ -1345,7 +1355,16 @@ _router_register_cmd() {
 		pwt_error "Error: name must be host labels, lowercase [a-z0-9-] joined by dots (got '${name}')"
 		return "$EXIT_USAGE"
 	fi
-	if [ "$port" = auto ]; then
+	if [ -n "$socket" ]; then
+		if [ -n "$port" ]; then
+			pwt_error "Error: register takes --port or --socket, not both"
+			return "$EXIT_USAGE"
+		fi
+		if [[ "$socket" != /* ]] || [[ "$socket" =~ [[:space:]] ]]; then
+			pwt_error "Error: --socket takes an absolute path without spaces (got '$socket')"
+			return "$EXIT_USAGE"
+		fi
+	elif [ "$port" = auto ]; then
 		port=$(_router_registry_free_port) || {
 			pwt_error "Error: no free port in registry_ports ($(_router_get registry_ports))"
 			return "$EXIT_CONFLICT"
@@ -1358,8 +1377,12 @@ _router_register_cmd() {
 	for reg in "$(_router_registry_dir)"/*.reg; do
 		[ -f "$reg" ] || continue
 		other=$(state_get "$reg" name)
-		[ "$other" != "$name" ] && [ "$(state_get "$reg" port)" = "$port" ] && {
+		[ "$other" != "$name" ] && [ -n "$port" ] && [ "$(state_get "$reg" port)" = "$port" ] && {
 			pwt_error "Error: port $port is already registered as $other"
+			return "$EXIT_CONFLICT"
+		}
+		[ "$other" != "$name" ] && [ -n "$socket" ] && [ "$(state_get "$reg" socket)" = "$socket" ] && {
+			pwt_error "Error: socket $socket is already registered as $other"
 			return "$EXIT_CONFLICT"
 		}
 	done
@@ -1375,6 +1398,7 @@ _router_register_cmd() {
 	: >"$reg.tmp.$$"
 	state_set "$reg.tmp.$$" name "$name"
 	state_set "$reg.tmp.$$" port "$port"
+	state_set "$reg.tmp.$$" socket "$socket"
 	state_set "$reg.tmp.$$" start "$start"
 	state_set "$reg.tmp.$$" cwd "$cwd"
 	state_set "$reg.tmp.$$" idle_from "$idle_from"
@@ -1384,13 +1408,13 @@ _router_register_cmd() {
 	domain=$(_router_get domain)
 	url=$(_router_registered_url "$name")
 	if [ "$json" = true ]; then
-		printf '{"name":%s,"host":%s,"port":%s,"url":%s,"start":%s,"idle_from":%s}\n' "$(json_str "$name")" \
-			"$(json_str "$name${domain:+.$domain}")" "$port" "$(json_str "$url")" "$(json_str_or_null "$start")" \
-			"$(json_str "$idle_from")"
+		printf '{"name":%s,"host":%s,"port":%s,"socket":%s,"url":%s,"start":%s,"idle_from":%s}\n' "$(json_str "$name")" \
+			"$(json_str "$name${domain:+.$domain}")" "$(json_num_or_null "$port")" "$(json_str_or_null "$socket")" \
+			"$(json_str "$url")" "$(json_str_or_null "$start")" "$(json_str "$idle_from")"
 	else
-		echo "registered: $name -> port $port"
+		echo "registered: $name -> ${socket:-port $port}"
 		echo "  url: $url"
-		[ -n "$start" ] || echo "  no --start: run it yourself on port $port" >&2
+		[ -n "$start" ] || echo "  no --start: run it yourself on ${socket:-port $port}" >&2
 	fi
 }
 
@@ -1404,9 +1428,22 @@ _router_require_registered() {
 	echo "$reg"
 }
 
+# Does a registered name answer: its TCP port, or its unix socket (bash
+# cannot connect to one; node can, and the router needs node anyway)
+_router_registered_listening() {
+	local port="$1" socket="${2:-}"
+	if [ -n "$socket" ]; then
+		[ -S "$socket" ] || return 1
+		node -e 'require("net").connect({path: process.argv[1]}).on("connect", () => process.exit(0)).on("error", () => process.exit(1))' \
+			"$socket" 2>/dev/null
+		return
+	fi
+	[[ "$port" =~ ^[0-9]+$ ]] && (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null
+}
+
 # pwt router wake <name> [--wait]: start a registered name's command
 _router_registered_wake() {
-	local name="" wait=false reg port start cwd url
+	local name="" wait=false reg port socket start cwd url
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--wait) wait=true ;;
@@ -1420,15 +1457,16 @@ _router_registered_wake() {
 	done
 	reg=$(_router_require_registered "$name") || return $?
 	port=$(state_get "$reg" port)
+	socket=$(state_get "$reg" socket)
 	start=$(state_get "$reg" start)
 	cwd=$(state_get "$reg" cwd)
 	url=$(_router_registered_url "$name")
-	if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+	if _router_registered_listening "$port" "$socket"; then
 		echo "awake: $url"
 		return 0
 	fi
 	if [ -z "$start" ]; then
-		pwt_error "Error: $name was registered with no --start; run it yourself on port $port"
+		pwt_error "Error: $name was registered with no --start; run it yourself on ${socket:-port $port}"
 		return "$EXIT_NOT_FOUND"
 	fi
 	load_module jobs
@@ -1437,8 +1475,10 @@ _router_registered_wake() {
 		local id log pid pgid
 		id=$(_generate_job_id "$name" server)
 		log="$PWT_JOBS_DIR/$id.log"
-		pid=$(cd "${cwd:-$HOME}" && PORT="$port" PWT_PORT="$port" PWT_URL="$url" \
-			_pwt_daemonize "$log" truncate /bin/sh -c "$start") || pid=""
+		# A socket file its last process left behind would refuse the bind
+		[ -n "$socket" ] && [ -S "$socket" ] && rm -f "$socket"
+		pid=$(cd "${cwd:-$HOME}" && PORT="$port" PWT_PORT="$port" SOCKET="$socket" PWT_SOCKET="$socket" \
+			PWT_URL="$url" _pwt_daemonize "$log" truncate /bin/sh -c "$start") || pid=""
 		[[ "$pid" =~ ^[0-9]+$ ]] || {
 			pwt_error "Error: $name did not start (see $log)"
 			return "$EXIT_ERROR"
@@ -1453,13 +1493,13 @@ _router_registered_wake() {
 		local i timeout
 		timeout=$(_router_get boot_timeout)
 		for ((i = 0; i < ${timeout:-120} * 10; i++)); do
-			(exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && {
+			_router_registered_listening "$port" "$socket" && {
 				echo "awake: $url"
 				return 0
 			}
 			sleep 0.1
 		done
-		pwt_error "Error: $name not listening on port $port after ${timeout}s"
+		pwt_error "Error: $name not listening on ${socket:-port $port} after ${timeout}s"
 		return "$EXIT_TIMEOUT"
 	fi
 	echo "booting: $url"

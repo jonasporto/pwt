@@ -488,6 +488,7 @@ Commands:
   resolve <host> [--json]          What a name no route answers to would find
   discover <host> --create <br>    Make the worktree a name resolves to
   register <name> --port N|auto    Put another tool behind the router by name
+           (or --socket PATH: a unix socket)
            [--start CMD] [--cwd DIR] [--idle-from request|start]
   open|wake|sleep|unregister <name>  Drive a registered name
   touch <name|worktree>            Count now as a request (starts the idle clock)

@@ -222,6 +222,7 @@ picking ports: `pwt router register <change>.<app> --port auto --start <cmd>
 Unregister it when the change is gone. Add `--idle-from start` so a name
 nobody visits still sleeps, and `pwt router touch <name|worktree>` when you
 use a server straight on its port and want its idle clock to start.
+`--socket <abs path>` instead of `--port` serves it on a unix socket.
 
 ## Servers that sleep: the router
 

@@ -596,6 +596,69 @@ pwt router status --json
 pwt router up --foreground       # attached, for systemd or a container
 ```
 
+### Worktree aliases
+
+A worktree can answer to more names than `<worktree>.<project>`: its
+branch, its ticket key, its pull request. The rules are the project's, in
+its Pwtfile; pwt knows no tracker and no forge:
+
+```bash
+# Pwtfile
+ALIASES=branch,ticket,pr                 # which kinds (none unless listed)
+TICKET_PATTERN='[A-Z][A-Z0-9]+-[0-9]+'   # your ticket key, found in the branch
+pr_lookup() {                            # optional forge adapter (default: gh)
+    gh pr list --head "$PWT_BRANCH" --state open --json number --jq '.[].number'
+}
+aliases() { echo "demo"; }               # optional: any other names for $PWT_WORKTREE
+```
+
+```bash
+pwt router aliases --refresh   # ask the forge for open PRs, keep them as pr-<N>
+# feature-cart.myapp.localhost   myapp/cart-wt
+# abc-123.myapp.localhost        myapp/cart-wt
+# pr-1591.myapp.localhost        myapp/cart-wt
+```
+
+- Listing routes never calls a forge: PR numbers are kept in the
+  worktree's metadata by `--refresh`, keyed by branch, so a rebase keeps
+  them. A lookup that fails keeps the last numbers and says why.
+- A worktree's own host always wins over another worktree's alias. A
+  name two worktrees claim (one ticket, two branches) routes to neither:
+  it answers `300` with `X-Pwt-State: ambiguous` and a link to each.
+- Aliases are routed by the router with `host_routing` on; in names mode
+  they are added to `$PWT_HOSTS`, so the app can allow them.
+- Hostnames follow `worktree_alias_template` (`{alias}.{project}`).
+
+### Discovery: a name before its worktree exists
+
+With host routing on, a name no worktree answers to yet is resolved by the
+project's rules to the branches that could serve it:
+
+| Name | Resolved by |
+|------|-------------|
+| `pr-1591.myapp.localhost` | `pr_branch()` in the Pwtfile (`$PWT_PR`), else `gh pr view` |
+| `abc-123.myapp.localhost` | `TICKET_PATTERN` matches: `ticket_branches()` (`$PWT_TICKET`), else the branches on `origin` that hold the key |
+| `feature-cart.myapp.localhost` | the branch on `origin` whose slug is the name |
+
+```bash
+pwt router resolve abc-123.myapp.localhost   # branches, and their worktrees
+pwt router discover abc-123.myapp.localhost --create fix/ABC-123-cart
+```
+
+- One branch with a worktree: the router redirects to that worktree's
+  own host, which wakes it as usual.
+- One branch without a worktree: what happens is the Pwtfile's
+  `DISCOVERY_CREATE`. `off` (the default) shows the branch and the command
+  that creates it. `confirm` shows a button (posted back from the same
+  page, with the router's token). `auto` creates it, runs setup and the
+  server, and shows progress until the app answers, but only on a
+  navigation the person made (`Sec-Fetch-Site: none` or same-origin): a
+  page on another site cannot make your machine check out and run a branch.
+- Several branches (one ticket, two PRs): `300` with
+  `X-Pwt-State: ambiguous` and the choices. Nothing found: `404` with
+  `X-Pwt-State: undiscovered` and what was tried.
+- New worktrees are never made current.
+
 TLS stays outside pwt: put a TLS proxy or tunnel in front of a public port.
 Routing by host name on the router's own port (`<worktree>.<project>.localhost`,
 with extra names from a Pwtfile `hosts()` function) is available behind

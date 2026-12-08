@@ -190,7 +190,7 @@ complete -c pwt -n '__pwt_using_command wake' -a '(__pwt_worktrees)' -d 'Worktre
 complete -c pwt -n '__pwt_using_command server' -l progress -a json -d 'With --bg: stream boot steps as JSON'
 
 # Router
-complete -c pwt -n '__pwt_using_command router' -a 'up down restart status routes url config logs help' -d 'Action'
+complete -c pwt -n '__pwt_using_command router' -a 'up down restart status routes aliases resolve discover url config logs help' -d 'Action'
 complete -c pwt -n '__pwt_using_command router' -l port -d 'Router port'
 complete -c pwt -n '__pwt_using_command router' -l listen -d 'Addresses to bind'
 complete -c pwt -n '__pwt_using_command router' -l foreground -d 'Run in the foreground'

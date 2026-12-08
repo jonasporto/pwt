@@ -37,6 +37,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The router's 503 for a request that found no server carries
   `X-Pwt-State: booting` or `failed`, and its body names the command that
   waits for the server (or shows its log).
+- Worktree aliases: a Pwtfile's `ALIASES=branch,ticket,pr` gives each
+  worktree more router hosts (its branch, the key `TICKET_PATTERN` finds in
+  the branch, `pr-<N>` for its open pull requests), and `aliases()` prints
+  any other names. `pwt router aliases [--refresh] [--json]` lists them;
+  `--refresh` asks the forge (the Pwtfile's `pr_lookup()`, else `gh`) and
+  keeps the numbers in the worktree's metadata, so listing routes stays
+  offline and a rebase keeps the name. A name two worktrees claim answers
+  300 with `X-Pwt-State: ambiguous` and a link to each; a worktree's own
+  host always wins over an alias. New router key `worktree_alias_template`.
+- Discovery: with host routing on, a name no worktree answers to yet
+  (`pr-<N>`, a ticket key the Pwtfile's `TICKET_PATTERN` matches, a branch
+  name) is resolved to its branches: `pr_branch()`/`ticket_branches()` in
+  the Pwtfile, else `gh` and the branches on origin. `pwt router resolve
+  <host>` shows them; `pwt router discover <host> --create <branch>` makes
+  the worktree (never current). The router redirects to an existing
+  worktree, lists the choices (300) when there are several, and creates a
+  missing one only when the Pwtfile says `DISCOVERY_CREATE=confirm` (a
+  button posted back with the router's token, same origin) or `auto` (a
+  navigation the person made: never a request from another site). Default
+  `off`.
 - Host labels longer than 63 characters (the DNS limit) keep 56 characters
   plus a stable 6-hex hash, for names mode and router host routing alike.
   The truncation scheme follows Portless (vercel-labs/portless,

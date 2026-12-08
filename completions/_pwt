@@ -219,6 +219,9 @@ _pwt_router_actions() {
         'restart:Restart the router'
         'status:Show router state and policy'
         'routes:List public ports and where they go'
+        'aliases:List worktree aliases (--refresh: ask the forge for PRs)'
+        'resolve:Which branches a ticket, pr-N or branch name points to'
+        'discover:Create the worktree for a resolved branch'
         'url:Print a worktree URL through the router'
         'config:Show or change router settings'
         'logs:Show router log'
@@ -246,6 +249,7 @@ _pwt_router_keys() {
         'max_servers:Machine-wide cap on running servers'
         'expose_logs:Show log tail on the failure page'
         'sleep_veto:Command asked before a server sleeps'
+        'worktree_alias_template:Hostname of a worktree alias'
     )
     _describe 'key' keys
 }

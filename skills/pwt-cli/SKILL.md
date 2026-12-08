@@ -205,6 +205,11 @@ pwt info TICKET-123 --json       # "url": "http://ticket-123.myapp.localhost:501
 pwt servers --json               # "url" per worktree
 ```
 
+A project may give worktrees more names (Pwtfile `ALIASES=branch,ticket,pr`):
+`pwt router aliases --json` lists which host goes where. A `300` with
+`X-Pwt-State: ambiguous` means two worktrees claim that name; use the own
+URL of the one you mean.
+
 ## Servers that sleep: the router
 
 When the user runs `pwt router`, every worktree has a stable public port

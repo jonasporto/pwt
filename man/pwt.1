@@ -273,6 +273,26 @@ Stop, restart or inspect the router.
 .B router routes \fR[\fB\-\-json\fR|\fB\-\-porcelain\fR]
 List every public port and the worktree it serves.
 .TP
+.B router aliases \fR[\fB\-\-refresh\fR] [\fB\-\-json\fR]
+List worktree aliases: the extra hosts a Pwtfile's \fBALIASES=branch,ticket,pr\fR
+and \fBaliases()\fR give each worktree. \fB\-\-refresh\fR asks each forge for
+open pull requests first (\fBpr_lookup()\fR, else gh) and keeps them in the
+worktree's metadata as \fBpr\-\fIN\fR. A name two worktrees claim answers 300
+with \fBX\-Pwt\-State: ambiguous\fR.
+.TP
+.B router resolve \fIHOST\fR [\fB\-\-json\fR]
+Which branches (and their worktrees) a name with no route points to:
+\fBpr\-\fIN\fR by \fBpr_branch()\fR (else gh), a ticket key by
+\fBTICKET_PATTERN\fR and \fBticket_branches()\fR (else the branches on origin
+that hold the key), anything else by branch name on origin. Exit 3 when
+nothing matches.
+.TP
+.B router discover \fIHOST\fR \fB\-\-create\fR \fIBRANCH\fR
+Create the worktree for one of the branches \fIHOST\fR resolves to, without
+making it current. The router does this on a request only when the Pwtfile
+says \fBDISCOVERY_CREATE=confirm\fR (a button on its page) or \fBauto\fR (a
+navigation the person made; never a request from another site).
+.TP
 .B router url \fR[\fINAME\fR|\fB@\fR]
 Print a worktree's URL through the router.
 .TP

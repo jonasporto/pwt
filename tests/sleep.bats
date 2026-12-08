@@ -272,3 +272,14 @@ idle_seconds_of() {
     [[ "$output" == *"asleep: IDLE-ADAPT"* ]]
     ! listening "$port"
 }
+
+@test "a fractional idle_minutes holds under a locale with a decimal comma" {
+    local loc
+    loc=$(locale -a 2>/dev/null | grep -iE '^(de_DE|pt_BR|fr_FR)\.utf-?8$' | head -1)
+    [ -n "$loc" ] || skip "no comma-decimal locale installed"
+    "$PWT_BIN" create IDLE-LOCALE HEAD >/dev/null
+    "$PWT_BIN" router config idle_minutes 0.5 >/dev/null
+
+    LC_ALL="$loc" run idle_seconds_of IDLE-LOCALE
+    [ "$output" = "30" ]
+}

@@ -26,6 +26,7 @@ template	{worktree}.{project}	Hostname of a worktree, before the domain
 alias_template	{alias}.{worktree}.{project}	Hostname of a Pwtfile hosts() alias
 main_template	{project}	Hostname of the main app (@)
 main_alias_template	{alias}.{project}	Alias hostname of the main app
+worktree_alias_template	{alias}.{project}	Hostname of a worktree alias (Pwtfile ALIASES=, aliases())
 scheme	http	Scheme used in PWT_URL (https behind a TLS proxy)
 public_port		Port shown in PWT_URL (default: router port for http, none for https)
 hold_seconds	30	How long a non-HTML request waits for a waking server
@@ -101,14 +102,66 @@ _router_aliases() {
 	) | awk '/^[[:space:]]*(\*|[A-Za-z0-9][A-Za-z0-9-]*)[[:space:]]*$/ { gsub(/[[:space:]]/, ""); printf "%s%s", sep, $0; sep = " " }'
 }
 
-# Every routable instance: project<TAB>worktree<TAB>port<TAB>aliases<TAB>idle_seconds
+# Other names of a project's worktrees, from its Pwtfile:
+#   ALIASES=branch,ticket,pr   which built-in kinds (none unless listed)
+#   TICKET_PATTERN='<ERE>'     the project's ticket key, found in the branch
+#   aliases()                  any other names for $PWT_WORKTREE, one per line
+# pr is the cached result of `pwt router aliases --refresh` (worktree
+# metadata, keyed by branch: a rebase keeps it). Nothing here asks a
+# tracker or a forge: listing routes stays fast and offline.
+# Prints worktree<TAB>names, names joined by \036 (a name may hold spaces).
+_router_worktree_aliases() {
+	local project="$1" only="${2:-}" pwtfile
+	pwtfile=$(_router_project_pwtfile "$project")
+	[ -n "$pwtfile" ] || return 0
+	grep -qE "^ALIASES=|^aliases\s*\(\)|^function\s+aliases\b" "$pwtfile" 2>/dev/null || return 0
+	(
+		export PWT_PROJECT="$project" MAIN_APP
+		MAIN_APP=$(get_project_config "$project" path)
+		ALIASES="" TICKET_PATTERN=""
+		# User-provided file, path known only at runtime
+		# shellcheck source=/dev/null
+		source "$pwtfile" >/dev/null 2>&1
+		local kinds=",${ALIASES// /}," has_fn=false meta wt branch pr names n t
+		declare -F aliases >/dev/null 2>&1 && has_fn=true
+		for meta in "$PWT_DIR/state/$project"/*.meta; do
+			[ -f "$meta" ] || continue
+			wt=$(basename "$meta" .meta)
+			[ -z "$only" ] || [ "$wt" = "$only" ] || continue
+			branch=$(state_get "$meta" branch)
+			names=""
+			case "$kinds" in *,branch,*) [ -n "$branch" ] && names+="$branch"$'\036' ;; esac
+			case "$kinds" in *,ticket,*)
+				if [ -n "$TICKET_PATTERN" ] && [ -n "$branch" ]; then
+					t=$(printf '%s' "$branch" | grep -oE "$TICKET_PATTERN" 2>/dev/null | head -1) || t=""
+					[ -n "$t" ] && names+="$t"$'\036'
+				fi
+				;;
+			esac
+			case "$kinds" in *,pr,*)
+				pr=$(state_get "$meta" pr)
+				for n in $pr; do names+="pr-$n"$'\036'; done
+				;;
+			esac
+			if [ "$has_fn" = true ]; then
+				while IFS= read -r n; do
+					[ -n "$n" ] && names+="$n"$'\036'
+				done < <(PWT_WORKTREE="$wt" PWT_BRANCH="$branch" aliases </dev/null 2>/dev/null)
+			fi
+			[ -n "$names" ] && printf '%s\t%s\n' "$wt" "${names%$'\036'}"
+		done
+	)
+}
+
+# Every routable instance: project<TAB>worktree<TAB>port<TAB>aliases<TAB>idle_seconds<TAB>worktree aliases
 _router_rows() {
-	local pdir project main base aliases meta wt port path policy
+	local pdir project main base aliases meta wt port path policy wt_aliases
 	for pdir in "$PWT_PROJECTS_DIR"/*/; do
 		[ -f "${pdir}config" ] || continue
 		project=$(basename "$pdir")
 		aliases=$(_router_aliases "$project")
 		policy=$(_router_idle_policy "$project")
+		wt_aliases=$(_router_worktree_aliases "$project")
 		main=$(get_project_config "$project" "path")
 		base=$(get_project_config "$project" "base_port")
 		if [ -n "$main" ] && [ -d "$main" ]; then
@@ -120,7 +173,8 @@ _router_rows() {
 			port=$(state_get "$meta" "port")
 			path=$(state_get "$meta" "path")
 			[[ "$port" =~ ^[0-9]+$ ]] && [ -d "$path" ] || continue
-			printf '%s\t%s\t%s\t%s\t%s\n' "$project" "$wt" "$port" "$aliases" "$(_router_idle_window "$policy" "$project" "$wt")"
+			printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$project" "$wt" "$port" "$aliases" "$(_router_idle_window "$policy" "$project" "$wt")" \
+				"$(printf '%s\n' "$wt_aliases" | awk -F'\t' -v w="$wt" '$1 == w { print $2; exit }')"
 		done
 	done
 }
@@ -167,7 +221,9 @@ _router_idle_policy() {
 _router_idle_window() {
 	local policy="$1" boot
 	boot=$(router_last_good_boot_ms "$2" "$3")
-	awk -v p="$policy" -v boot="$boot" 'BEGIN {
+	# LC_ALL=C: under a locale with a decimal comma, awk reads "0.5" as 0,
+	# and a window of 0 means "never idle"
+	LC_ALL=C awk -v p="$policy" -v boot="$boot" 'BEGIN {
 		split(p, a, " "); c = a[1] * 60; f = a[2] * 60; k = a[3] + 0
 		if (c <= 0) { print 0; exit }
 		if (f > c) f = c
@@ -197,6 +253,7 @@ _router_render() {
 		-v domain="$(_router_get domain)" \
 		-v wt_t="$(_router_get template)" -v wt_at="$(_router_get alias_template)" \
 		-v main_t="$(_router_get main_template)" -v main_at="$(_router_get main_alias_template)" \
+		-v wa_t="$(_router_get worktree_alias_template)" \
 		-v offset="$(_router_get port_offset)" '
 		function slug(s,    h, i) {
 			s = tolower(s)
@@ -249,6 +306,19 @@ _router_render() {
 				v = "PWT_HOST_" toupper(a)
 				gsub(/-/, "_", v)
 				print render(at, p, w, a), $1, $2, $3, al[i], v, pub, idle
+			}
+			# Worktree aliases: peers of the worktree host, marked "=<name>".
+			# One that renders to the worktree own host adds nothing.
+			if (!main && NF >= 6) {
+				m = split($6, wa, "\036")
+				for (i = 1; i <= m; i++) {
+					a = slug(wa[i])
+					if (a == "" || (a in seen)) continue
+					seen[a] = 1
+					ah = render(wa_t, p, w, a)
+					if (ah != host) print ah, $1, $2, $3, "=" a, "", pub, idle
+				}
+				delete seen
 			}
 		}'
 }
@@ -332,7 +402,8 @@ router_export_env() {
 		return 0
 	fi
 	PWT_DOMAIN=$(_router_get domain)
-	routes=$(printf '%s\t%s\t0\t%s\n' "$project" "$wt" "$(_router_aliases "$project")" | _router_render)
+	routes=$(printf '%s\t%s\t0\t%s\t\t%s\n' "$project" "$wt" "$(_router_aliases "$project")" \
+		"$(_router_worktree_aliases "$project" "$wt" | cut -f2-)" | _router_render)
 	while IFS=$'\037' read -r host p w _port alias var pub _idle; do
 		[ -n "$host" ] || continue
 		if [ -z "$alias" ]; then
@@ -607,7 +678,7 @@ _router_set_option() {
 			return "$EXIT_USAGE"
 		fi
 		;;
-	template | alias_template | main_template | main_alias_template)
+	template | alias_template | main_template | main_alias_template | worktree_alias_template)
 		if ! [[ "$value" =~ ^[A-Za-z0-9.{}-]+$ ]]; then
 			pwt_error "Error: $key may contain letters, digits, '.', '-' and {project} {worktree} {alias}"
 			return "$EXIT_USAGE"
@@ -736,6 +807,304 @@ declares extra names ("api", or "*" for every label in front).
 HELP
 }
 
+# Ask each project's forge which pull requests are open for each worktree's
+# branch, and keep the numbers in the worktree's metadata (pr=), where
+# ALIASES=pr reads them. The adapter is the Pwtfile's pr_lookup() (prints
+# the numbers for $PWT_BRANCH, one per line), else `gh` when installed. A
+# lookup that fails keeps the numbers it had and says why: a forge being
+# down must not take a working name away.
+_router_refresh_prs() {
+	local pdir project pwtfile
+	for pdir in "$PWT_PROJECTS_DIR"/*/; do
+		[ -f "${pdir}config" ] || continue
+		project=$(basename "$pdir")
+		pwtfile=$(_router_project_pwtfile "$project")
+		[ -n "$pwtfile" ] || continue
+		grep -qE '^ALIASES=.*\bpr\b' "$pwtfile" 2>/dev/null || continue
+		(
+			export PWT_PROJECT="$project" MAIN_APP
+			MAIN_APP=$(get_project_config "$project" path)
+			# User-provided file, path known only at runtime
+			# shellcheck source=/dev/null
+			source "$pwtfile" >/dev/null 2>&1
+			local meta wt branch path out rc nums
+			for meta in "$PWT_DIR/state/$project"/*.meta; do
+				[ -f "$meta" ] || continue
+				wt=$(basename "$meta" .meta)
+				branch=$(state_get "$meta" branch)
+				path=$(state_get "$meta" path)
+				[ -n "$branch" ] && [ -d "$path" ] || continue
+				rc=0
+				if declare -F pr_lookup >/dev/null 2>&1; then
+					out=$(cd "$path" && PWT_WORKTREE="$wt" PWT_BRANCH="$branch" PWT_WORKTREE_PATH="$path" pr_lookup </dev/null 2>&1) || rc=$?
+				elif command -v gh >/dev/null 2>&1; then
+					out=$(cd "$path" && gh pr list --head "$branch" --state open --json number --jq '.[].number' </dev/null 2>&1) || rc=$?
+				else
+					echo "$project/$wt: no pr_lookup() in the Pwtfile and no gh; pr aliases off" >&2
+					continue
+				fi
+				nums=$(printf '%s\n' "$out" | grep -E '^[0-9]+$' | tr '\n' ' ' | sed 's/ $//') || nums=""
+				if [ "$rc" -ne 0 ]; then
+					echo "$project/$wt: pr lookup failed ($(printf '%s\n' "$out" | awk 'NF { l = $0 } END { print l }')); keeping ${nums:-$(state_get "$meta" pr)}" >&2
+					continue
+				fi
+				state_set "$meta" pr "$nums"
+				state_set "$meta" pr_checked_at "$(date +%s)"
+			done
+		)
+	done
+}
+
+# ------------------------------------------------------------
+# Discovery: a name no worktree answers to yet
+# ------------------------------------------------------------
+#
+# <label>.<project>.<domain> is resolved through the project's own rules
+# (its Pwtfile) to the branches that could serve it:
+#   pr-<N>          pr_branch() prints the branch of PR $PWT_PR (else gh)
+#   a ticket key    TICKET_PATTERN matches the label: ticket_branches()
+#                   prints the branches of $PWT_TICKET (else: the branches
+#                   on origin whose name holds the key)
+#   anything else   the branch on origin whose slug is the label
+# Each branch is paired with the worktree that has it checked out, if any.
+# Whether a missing worktree may be created is DISCOVERY_CREATE in the
+# Pwtfile: off (default), confirm (a button on the router's page) or auto.
+
+# The project whose slug is <slug>, if any
+_router_project_by_slug() {
+	local pdir project s
+	for pdir in "$PWT_PROJECTS_DIR"/*/; do
+		[ -f "${pdir}config" ] || continue
+		project=$(basename "$pdir")
+		s=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/-+/-/g; s/^-//; s/-$//')
+		[ "$s" = "$1" ] && {
+			echo "$project"
+			return 0
+		}
+	done
+	return 1
+}
+
+# Resolve a host. Prints, tab-separated:
+#   meta  project label kind create
+#   cand  branch worktree
+# Exit 3 when the host is not a discoverable name of a known project.
+_router_resolve() {
+	local host="$1" domain rest label pslug project pwtfile main
+	host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]' | sed -E 's/:[0-9]+$//; s/\.$//')
+	domain=$(_router_get domain | tr '[:upper:]' '[:lower:]')
+	case "$host" in *."$domain") ;; *) return 3 ;; esac
+	rest="${host%."$domain"}"
+	# <label>.<project>: exactly two labels
+	case "$rest" in *.*.* | "" | .* | *.) return 3 ;; *.*) ;; *) return 3 ;; esac
+	label="${rest%%.*}"
+	pslug="${rest#*.}"
+	project=$(_router_project_by_slug "$pslug") || return 3
+	main=$(get_project_config "$project" path)
+	[ -n "$main" ] && [ -d "$main" ] || return 3
+	pwtfile=$(_router_project_pwtfile "$project")
+	(
+		export PWT_PROJECT="$project" MAIN_APP="$main"
+		TICKET_PATTERN="" DISCOVERY_CREATE=""
+		if [ -n "$pwtfile" ]; then
+			# User-provided file, path known only at runtime
+			# shellcheck source=/dev/null
+			source "$pwtfile" >/dev/null 2>&1
+		fi
+		local kind="" branches="" b n create meta wt
+		if [[ "$label" =~ ^pr-([0-9]+)$ ]]; then
+			kind=pr
+			n="${BASH_REMATCH[1]}"
+			if declare -F pr_branch >/dev/null 2>&1; then
+				branches=$(cd "$main" && PWT_PR="$n" pr_branch </dev/null 2>/dev/null) || branches=""
+			elif command -v gh >/dev/null 2>&1; then
+				branches=$(cd "$main" && gh pr view "$n" --json headRefName --jq .headRefName </dev/null 2>/dev/null) || branches=""
+			fi
+		elif [ -n "$TICKET_PATTERN" ] && printf '%s' "$label" | grep -qixE "$TICKET_PATTERN" 2>/dev/null; then
+			kind=ticket
+			if declare -F ticket_branches >/dev/null 2>&1; then
+				branches=$(cd "$main" && PWT_TICKET="$label" ticket_branches </dev/null 2>/dev/null) || branches=""
+			else
+				# The key, not followed by another digit: abc-7 is not abc-77
+				branches=$(git -C "$main" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin 2>/dev/null |
+					grep -iE "(^|[^a-z0-9])${label}([^0-9]|\$)") || branches=""
+			fi
+		else
+			kind=branch
+			branches=$(git -C "$main" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin 2>/dev/null |
+				awk -v l="$label" '{ s = tolower($0); gsub(/[^a-z0-9-]/, "-", s); gsub(/-+/, "-", s); sub(/^-/, "", s); sub(/-$/, "", s); if (s == l) print }') || branches=""
+		fi
+		case "${DISCOVERY_CREATE:-off}" in off | confirm | auto) create="${DISCOVERY_CREATE:-off}" ;; *) create=off ;; esac
+		printf 'meta\t%s\t%s\t%s\t%s\n' "$project" "$label" "$kind" "$create"
+		printf '%s\n' "$branches" | awk 'NF && $0 != "HEAD" && !seen[$0]++' | while IFS= read -r b; do
+			wt=""
+			for meta in "$PWT_DIR/state/$project"/*.meta; do
+				[ -f "$meta" ] || continue
+				[ "$(state_get "$meta" branch)" = "$b" ] && [ -d "$(state_get "$meta" path)" ] && {
+					wt=$(basename "$meta" .meta)
+					break
+				}
+			done
+			printf 'cand\t%s\t%s\n' "$b" "$wt"
+		done
+	)
+}
+
+# pwt router resolve <host> [--json]
+_router_resolve_cmd() {
+	local host="" json=false
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--json) json=true ;;
+		-h | --help)
+			echo "Usage: pwt router resolve <host> [--json]"
+			echo ""
+			echo "Which branches (and worktrees) a name like <ticket>.<project>.localhost,"
+			echo "pr-<N>.<project>.localhost or <branch>.<project>.localhost points to,"
+			echo "by the project's Pwtfile rules (TICKET_PATTERN, ticket_branches(), pr_branch())."
+			echo "Exit 3: not a name of a known project, or no branch found."
+			return 0
+			;;
+		-*)
+			pwt_error "Unknown option: $1"
+			return "$EXIT_USAGE"
+			;;
+		*) host="$1" ;;
+		esac
+		shift
+	done
+	[ -n "$host" ] || {
+		pwt_error "Usage: pwt router resolve <host> [--json]"
+		return "$EXIT_USAGE"
+	}
+	local out rc=0
+	out=$(_router_resolve "$host") || rc=$?
+	if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+		[ "$json" = true ] && printf '{"host":%s,"project":null,"candidates":[]}\n' "$(json_str "$host")"
+		[ "$json" = true ] || pwt_error "$host is not <name>.<project>.$(_router_get domain) for a known project"
+		return "$EXIT_NOT_FOUND"
+	fi
+	local project label kind create
+	IFS=$'\t' read -r _ project label kind create <<<"$(printf '%s\n' "$out" | grep '^meta')"
+	local cands
+	cands=$(printf '%s\n' "$out" | grep '^cand' || true)
+	if [ "$json" = true ]; then
+		local rows="" b w
+		while IFS=$'\t' read -r _ b w; do
+			[ -n "$b" ] || continue
+			rows="${rows:+$rows,}$(printf '{"branch":%s,"worktree":%s}' "$(json_str "$b")" "$(json_str_or_null "$w")")"
+		done <<<"$cands"
+		printf '{"host":%s,"project":%s,"label":%s,"kind":%s,"create":%s,"candidates":[%s]}\n' \
+			"$(json_str "$host")" "$(json_str "$project")" "$(json_str "$label")" "$(json_str "$kind")" \
+			"$(json_str "$create")" "$rows"
+	else
+		printf '%s\n' "$cands" | awk -F'\t' 'NF { printf "%-40s %s\n", $2, ($3 == "" ? "(no worktree)" : $3) }'
+	fi
+	if [ -z "$cands" ]; then
+		if [ "$json" != true ]; then
+			pwt_error "no branch for '$label' in $project (read as a $kind)"
+			echo "  Tried: pr-<N> via pr_branch() or gh; a ticket key via TICKET_PATTERN and" >&2
+			echo "  ticket_branches() or the branches on origin; else a branch name on origin." >&2
+			echo "  Set TICKET_PATTERN (and ticket_branches()) in the Pwtfile, or: git fetch origin" >&2
+		fi
+		return "$EXIT_NOT_FOUND"
+	fi
+	return 0
+}
+
+# pwt router discover <host> --create <branch>: make the worktree for one of
+# the branches the host resolves to. Never makes it current (the person may
+# be working in another one). Refuses a branch the resolution did not offer.
+_router_discover_cmd() {
+	local host="" branch=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--create)
+			branch="${2:-}"
+			shift 2 || shift
+			continue
+			;;
+		-h | --help)
+			echo "Usage: pwt router discover <host> --create <branch>"
+			echo ""
+			echo "Create the worktree for <branch>, one of the branches <host> resolves to"
+			echo "(see pwt router resolve). It is not made current."
+			return 0
+			;;
+		-*)
+			pwt_error "Unknown option: $1"
+			return "$EXIT_USAGE"
+			;;
+		*) host="$1" ;;
+		esac
+		shift
+	done
+	[ -n "$host" ] && [ -n "$branch" ] || {
+		pwt_error "Usage: pwt router discover <host> --create <branch>"
+		return "$EXIT_USAGE"
+	}
+	local out project wt
+	out=$(_router_resolve "$host") || {
+		pwt_error "$host is not a discoverable name"
+		return "$EXIT_NOT_FOUND"
+	}
+	project=$(printf '%s\n' "$out" | awk -F'\t' '$1 == "meta" { print $2 }')
+	if ! printf '%s\n' "$out" | awk -F'\t' -v b="$branch" '$1 == "cand" && $2 == b { f = 1 } END { exit !f }'; then
+		pwt_error "$branch is not one of the branches $host resolves to"
+		printf '%s\n' "$out" | awk -F'\t' '$1 == "cand" { print "  " $2 }' >&2
+		return "$EXIT_USAGE"
+	fi
+	wt=$(printf '%s\n' "$out" | awk -F'\t' -v b="$branch" '$1 == "cand" && $2 == b { print $3 }')
+	if [ -n "$wt" ]; then
+		echo "$wt"
+		return 0
+	fi
+	wt=$(extract_worktree_name "$branch")
+	"$(_pwt_realpath "$0")" --project "$project" create "$wt" --branch "$branch" --from "origin/$branch" --no-use >&2 || return $?
+	events_append "$project" "$wt" "discovered" "host=$host branch=$branch"
+	echo "$wt"
+}
+
+# pwt router aliases [--refresh] [--json]: every worktree alias and where
+# it goes; --refresh asks the forges for pull requests first
+_router_aliases_cmd() {
+	local refresh=false json=false
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--refresh) refresh=true ;;
+		--json) json=true ;;
+		-h | --help)
+			echo "Usage: pwt router aliases [--refresh] [--json]"
+			echo ""
+			echo "List worktree aliases (Pwtfile ALIASES=branch,ticket,pr and aliases())."
+			echo "  --refresh  Ask each project's forge for open pull requests first"
+			echo "             (Pwtfile pr_lookup(), else gh) and keep them as pr-<N>"
+			return 0
+			;;
+		*)
+			pwt_error "Unknown option: $1"
+			return "$EXIT_USAGE"
+			;;
+		esac
+		shift
+	done
+	[ "$refresh" = true ] && _router_refresh_prs 2>&1
+	local routes
+	routes=$(_router_rows | _router_render | awk -F'\t' -v OFS='\t' '$5 ~ /^=/ { print $1, $2, $3, substr($5, 2) }')
+	if [ "$json" = true ]; then
+		printf '%s\n' "$routes" | awk -F'\t' '
+			function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" }
+			NF { printf "%s{\"host\":%s,\"project\":%s,\"worktree\":%s,\"alias\":%s}", sep, q($1), q($2), q($3), q($4); sep = "," }
+			BEGIN { printf "[" } END { print "]" }'
+		return 0
+	fi
+	if [ -z "$routes" ]; then
+		echo "(no worktree aliases: add ALIASES=branch,ticket,pr to a Pwtfile)"
+		return 0
+	fi
+	printf '%s\n' "$routes" | awk -F'\t' '{ printf "%-48s %s/%s\n", $1, $2, $3 }'
+}
+
 cmd_router() {
 	local subcmd="${1:-status}"
 	shift || true
@@ -787,6 +1156,15 @@ cmd_router() {
 		;;
 	status)
 		_router_status "$@"
+		;;
+	aliases)
+		_router_aliases_cmd "$@"
+		;;
+	resolve)
+		_router_resolve_cmd "$@"
+		;;
+	discover)
+		_router_discover_cmd "$@"
 		;;
 	routes)
 		case "${1:-}" in

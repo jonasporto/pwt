@@ -7,8 +7,8 @@ _pwt_meta_actions="list show set unset import"
 _pwt_project_actions="list init show set path alias"
 _pwt_gateway_actions="init up down start stop restart status use url logs help"
 _pwt_plugin_actions="list install remove create path help"
-_pwt_router_actions="up down start stop restart status routes url config logs help"
-_pwt_router_keys="port_offset port listen host_routing domain template alias_template main_template main_alias_template scheme public_port hold_seconds boot_timeout idle_minutes max_servers expose_logs sleep_veto"
+_pwt_router_actions="up down start stop restart status routes aliases resolve discover url config logs help"
+_pwt_router_keys="port_offset port listen host_routing domain template alias_template main_template main_alias_template scheme public_port hold_seconds boot_timeout idle_minutes max_servers expose_logs sleep_veto worktree_alias_template"
 
 _pwt_get_worktrees() {
 	pwt list --names 2>/dev/null

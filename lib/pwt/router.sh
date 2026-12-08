@@ -610,12 +610,61 @@ router_enforce_cap() {
 	done
 }
 
-# Last router activity for one instance: "<epoch> <in-flight>" or empty
+# Last router activity for one instance: "<epoch> <in-flight>" or empty.
+# A `pwt router touch` counts as a request: the later of the two wins.
 router_activity() {
-	local f
+	local f touched="" line=""
 	f=$(_router_activity_file)
-	[ -f "$f" ] || return 0
-	awk -F'\t' -v p="$1" -v w="$2" '$1 == p && $2 == w { print $3, $4; exit }' "$f"
+	[ -f "$f" ] && line=$(awk -F'\t' -v p="$1" -v w="$2" '$1 == p && $2 == w { print $3, $4; exit }' "$f")
+	touched=$(cat "$(_router_touch_file "$1" "$2")" 2>/dev/null || true)
+	if [[ "$touched" =~ ^[0-9]+$ ]] && { [ -z "$line" ] || [ "$touched" -gt "${line%% *}" ]; }; then
+		line="$touched ${line#* }"
+		[[ "$line" == *" "[0-9]* ]] || line="$touched 0"
+	fi
+	[ -z "$line" ] || echo "$line"
+}
+
+# Something used a server without going through the router (an agent on
+# its port, a tool that started it): `pwt router touch` says so. The epoch
+# goes to router/touch/<project>/<worktree>, which the router reads on its
+# idle tick and `router_activity` merges, so the idle clock starts (or
+# restarts) as if a request had come. Works with the router down.
+_router_touch_file() {
+	echo "$PWT_DIR/router/touch/$1/$2"
+}
+
+router_touch() {
+	local f
+	f=$(_router_touch_file "$1" "$2")
+	mkdir -p "$(dirname "$f")"
+	date +%s >|"$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+}
+
+# pwt router touch <name|worktree>
+_router_touch_cmd() {
+	local target="${1:-}" name
+	case "$target" in
+	"" | -h | --help)
+		echo "Usage: pwt router touch <name|worktree>"
+		echo "Count now as a request: the idle clock starts (or restarts) for a server"
+		echo "used without the router (its port, a tool that started it)."
+		[ -n "$target" ] && return 0
+		return "$EXIT_USAGE"
+		;;
+	esac
+	if [ -f "$(_router_registry_file "$target")" ]; then
+		router_touch "$ROUTER_REGISTRY" "$target"
+		echo "touched: $target"
+		return 0
+	fi
+	if [ -n "${CURRENT_PROJECT:-}" ] && name=$(basename "$(resolve_worktree_path "$target" 2>/dev/null)" 2>/dev/null) &&
+		[ -n "$name" ] && [ -f "$PWT_DIR/state/$CURRENT_PROJECT/$name.meta" ]; then
+		router_touch "$CURRENT_PROJECT" "$name"
+		echo "touched: $CURRENT_PROJECT/$name"
+		return 0
+	fi
+	pwt_error "Error: no registered name or worktree called $target"
+	return "$EXIT_NOT_FOUND"
 }
 
 # ------------------------------------------------------------
@@ -846,6 +895,13 @@ Commands:
   url [worktree|@]                 Print a worktree's URL through the router
   config [key [value]]             Show or change settings (--unset to reset)
   logs [-f]                        Show the router log
+  aliases [--refresh] [--json]     Worktree aliases (branch, ticket, pr-N)
+  resolve <host> [--json]          What a name no route answers to would find
+  discover <host> --create <br>    Make the worktree a name resolves to
+  register <name> --port N|auto    Put another tool behind the router by name
+           [--start CMD] [--cwd DIR] [--idle-from request|start]
+  open|wake|sleep|unregister <name>  Drive a registered name
+  touch <name|worktree>            Count now as a request (starts the idle clock)
 
 Policy (pwt router config <key> <value>):
   idle_minutes 30     stop a server after 30 min without router traffic
@@ -1177,11 +1233,16 @@ _router_registered_url() {
 
 # pwt router register <name> --port N|auto [--start CMD] [--cwd DIR] [--json]
 _router_register_cmd() {
-	local name="" port="" start="" cwd="" json=false
+	local name="" port="" start="" cwd="" json=false idle_from=request
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--port)
 			port="${2:-}"
+			shift 2 || shift
+			continue
+			;;
+		--idle-from)
+			idle_from="${2:-}"
 			shift 2 || shift
 			continue
 			;;
@@ -1197,13 +1258,17 @@ _router_register_cmd() {
 			;;
 		--json) json=true ;;
 		-h | --help)
-			echo "Usage: pwt router register <name> --port <N|auto> [--start <cmd>] [--cwd <dir>] [--json]"
+			echo "Usage: pwt router register <name> --port <N|auto> [--start <cmd>] [--cwd <dir>]"
+			echo "                           [--idle-from request|start] [--json]"
 			echo ""
 			echo "Put something another tool runs behind the router as <name>.<domain>"
 			echo "(chg-42.myapp -> http://chg-42.myapp.localhost:<router port>)."
 			echo "  --port auto   Pick a free port in registry_ports"
 			echo "  --start CMD   Started (sh -c, in --cwd, with PORT) on the first request;"
 			echo "                idle stop, the cap and sleep_veto apply as to worktrees"
+			echo "  --idle-from   request (default): the idle clock starts at the first request"
+			echo "                through the router; start: also when it is started by"
+			echo "                wake or open, so a name nobody visits still sleeps"
 			echo "See also: pwt router open|wake|sleep|unregister <name>"
 			return 0
 			;;
@@ -1215,6 +1280,10 @@ _router_register_cmd() {
 		esac
 		shift
 	done
+	if [ "$idle_from" != request ] && [ "$idle_from" != start ]; then
+		pwt_error "Error: --idle-from is request or start (got '${idle_from}')"
+		return "$EXIT_USAGE"
+	fi
 	if [ -z "$name" ] || ! _router_valid_name "$name"; then
 		pwt_error "Error: name must be host labels, lowercase [a-z0-9-] joined by dots (got '${name}')"
 		return "$EXIT_USAGE"
@@ -1251,14 +1320,16 @@ _router_register_cmd() {
 	state_set "$reg.tmp.$$" port "$port"
 	state_set "$reg.tmp.$$" start "$start"
 	state_set "$reg.tmp.$$" cwd "$cwd"
+	state_set "$reg.tmp.$$" idle_from "$idle_from"
 	state_set "$reg.tmp.$$" registered_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	mv "$reg.tmp.$$" "$reg"
 	local url domain
 	domain=$(_router_get domain)
 	url=$(_router_registered_url "$name")
 	if [ "$json" = true ]; then
-		printf '{"name":%s,"host":%s,"port":%s,"url":%s,"start":%s}\n' "$(json_str "$name")" \
-			"$(json_str "$name${domain:+.$domain}")" "$port" "$(json_str "$url")" "$(json_str_or_null "$start")"
+		printf '{"name":%s,"host":%s,"port":%s,"url":%s,"start":%s,"idle_from":%s}\n' "$(json_str "$name")" \
+			"$(json_str "$name${domain:+.$domain}")" "$port" "$(json_str "$url")" "$(json_str_or_null "$start")" \
+			"$(json_str "$idle_from")"
 	else
 		echo "registered: $name -> port $port"
 		echo "  url: $url"
@@ -1318,6 +1389,8 @@ _router_registered_wake() {
 		pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
 		[ "$pgid" = "$pid" ] || pgid=""
 		_save_job "$id" "$pid" "$pgid" server "$name" "$ROUTER_REGISTRY" "$log"
+		# --idle-from start: this start begins the idle clock
+		[ "$(state_get "$reg" idle_from)" = start ] && router_touch "$ROUTER_REGISTRY" "$name"
 	fi
 	if [ "$wait" = true ]; then
 		local i timeout
@@ -1370,7 +1443,7 @@ _router_unregister_cmd() {
 	local reg
 	reg=$(_router_require_registered "${1:-}") || return $?
 	router_stop_instance "$ROUTER_REGISTRY" "$1" >/dev/null 2>&1 || true
-	rm -f "$reg"
+	rm -f "$reg" "$(_router_touch_file "$ROUTER_REGISTRY" "$1")"
 	echo "unregistered: $1"
 }
 
@@ -1519,6 +1592,9 @@ cmd_router() {
 		;;
 	open)
 		_router_open_cmd "$@"
+		;;
+	touch)
+		_router_touch_cmd "$@"
 		;;
 	wake)
 		_router_registered_wake "$@"

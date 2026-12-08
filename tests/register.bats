@@ -123,3 +123,61 @@ http.get({ host: "127.0.0.1", port: Number(process.argv[1]), path: "/", headers:
     [ "$status" -eq 4 ]
     [[ "$output" == *"ok.myapp"* ]]
 }
+
+@test "register --idle-from start: a name started but never requested sleeps after the idle window" {
+    "$PWT_BIN" router register chg-11.myapp --port auto --start "$START_CMD" --cwd "$TEST_APP" --idle-from start >/dev/null
+    local port=$((TEST_BASE_PORT + 100))
+    "$PWT_BIN" router config idle_minutes 0.02 >/dev/null # ~1.2 s
+    "$PWT_BIN" router up >/dev/null
+
+    "$PWT_BIN" router wake chg-11.myapp --wait >/dev/null
+    listening "$port"
+    wait_for "! listening $port" 15
+}
+
+@test "without --idle-from, a name started directly is left running (never routed)" {
+    "$PWT_BIN" router register chg-12.myapp --port auto --start "$START_CMD" --cwd "$TEST_APP" >/dev/null
+    local port=$((TEST_BASE_PORT + 100))
+    "$PWT_BIN" router config idle_minutes 0.02 >/dev/null
+    "$PWT_BIN" router up >/dev/null
+
+    "$PWT_BIN" router wake chg-12.myapp --wait >/dev/null
+    sleep 3
+    listening "$port"
+}
+
+@test "register --idle-from takes request or start" {
+    run "$PWT_BIN" router register chg-13.myapp --port auto --idle-from later
+    [ "$status" -eq 2 ]
+    run "$PWT_BIN" router register chg-13.myapp --port auto --idle-from request --json
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'"idle_from":"request"'* ]]
+}
+
+@test "router touch counts as a request: the idle clock starts, and an unknown name exits 3" {
+    "$PWT_BIN" router register chg-14.myapp --port auto --start "$START_CMD" --cwd "$TEST_APP" >/dev/null
+    local port=$((TEST_BASE_PORT + 100))
+    "$PWT_BIN" router config idle_minutes 0.02 >/dev/null
+    "$PWT_BIN" router up >/dev/null
+    "$PWT_BIN" router wake chg-14.myapp --wait >/dev/null
+
+    run "$PWT_BIN" router touch chg-14.myapp
+    [ "$status" -eq 0 ]
+    wait_for "! listening $port" 15
+
+    run "$PWT_BIN" router touch nothing.here
+    [ "$status" -eq 3 ]
+}
+
+@test "router touch on a worktree shows as its last request" {
+    mkdir -p "$PWT_DIR/projects/test-project"
+    printf 'path=%s\nworktrees_dir=%s\nbase_port=%s\n' "$TEST_REPO" "$TEST_TEMP_DIR/wts" "$((TEST_BASE_PORT + 160))" \
+        >|"$PWT_DIR/projects/test-project/config"
+    cd "$TEST_REPO"
+    "$PWT_BIN" create TOUCH-WT HEAD >/dev/null
+
+    run "$PWT_BIN" router touch TOUCH-WT
+    [ "$status" -eq 0 ]
+    run "$PWT_BIN" servers --all --json
+    [[ "$output" == *'"name":"TOUCH-WT"'*'"last_request_epoch":'[0-9]* ]]
+}

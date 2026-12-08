@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `pwt router register --idle-from start`: the idle clock of a registered
+  name starts when it is started (`router wake`, `router open`), so a name
+  nobody visits still sleeps. The default, `request`, counts router traffic
+  only, as before.
+- `pwt router touch <name|worktree>` counts as a request for a server used
+  without the router: its idle clock starts or restarts, and `pwt servers
+  --json` shows it as the last request. Works with the router down.
 - `pwt router config wake_on navigate`: only a page the person opens
   (Fetch Metadata `Sec-Fetch-Mode: navigate`, or a GET that accepts HTML)
   wakes a server and keeps it awake. A tab left open keeps reconnecting its

@@ -484,6 +484,13 @@ Commands:
   url [worktree|@]                 Print a worktree's URL through the router
   config [key [value]]             Show or change settings (--unset to reset)
   logs [-f]                        Show the router log
+  aliases [--refresh] [--json]     Worktree aliases (branch, ticket, pr-N)
+  resolve <host> [--json]          What a name no route answers to would find
+  discover <host> --create <br>    Make the worktree a name resolves to
+  register <name> --port N|auto    Put another tool behind the router by name
+           [--start CMD] [--cwd DIR] [--idle-from request|start]
+  open|wake|sleep|unregister <name>  Drive a registered name
+  touch <name|worktree>            Count now as a request (starts the idle clock)
 
 Policy (pwt router config <key> <value>):
   idle_minutes 30     stop a server after 30 min without router traffic

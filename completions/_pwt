@@ -227,6 +227,7 @@ _pwt_router_actions() {
         'open:Open (or --print) the URL of a name or worktree'
         'wake:Start a registered name (--wait)'
         'sleep:Stop a registered name'
+        'touch:Count now as a request (idle clock)'
         'url:Print a worktree URL through the router'
         'config:Show or change router settings'
         'logs:Show router log'

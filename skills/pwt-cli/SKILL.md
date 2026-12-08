@@ -213,7 +213,9 @@ URL of the one you mean.
 A tool that runs something per change can register it by name instead of
 picking ports: `pwt router register <change>.<app> --port auto --start <cmd>
 --cwd <dir> --json`, then `pwt router open <name> --print` for the link.
-Unregister it when the change is gone.
+Unregister it when the change is gone. Add `--idle-from start` so a name
+nobody visits still sleeps, and `pwt router touch <name|worktree>` when you
+use a server straight on its port and want its idle clock to start.
 
 ## Servers that sleep: the router
 

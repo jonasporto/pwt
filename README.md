@@ -681,11 +681,19 @@ pwt router open chg-42.myapp --print   # the URL ("see it running")
 pwt router wake chg-42.myapp --wait    # start it now; --start gets $PORT
 pwt router sleep chg-42.myapp
 pwt router unregister chg-42.myapp     # when the change is gone
+pwt router touch chg-42.myapp          # used without the router: idle clock starts
 ```
 
 The first request starts `--start` (`sh -c`, in `--cwd`, with `PORT`), and
 idle stop, the server cap and `sleep_veto` treat it like any worktree's
 server. Without `--start` the tool runs it itself on the port it got.
+
+Idle stop only counts traffic through the router, so a name started with
+`wake` or `open` and never visited would run forever. `--idle-from start`
+starts its idle clock when it starts, and `pwt router touch <name|worktree>`
+counts as a request for anything used straight on its port (an agent's
+test run, a tool that knows it is in use). The default, `request`, keeps
+today's rule: only router traffic.
 
 TLS stays outside pwt: put a TLS proxy or tunnel in front of a public port.
 Routing by host name on the router's own port (`<worktree>.<project>.localhost`,

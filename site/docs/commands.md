@@ -33,6 +33,8 @@ links straight to it.
 <a href="#rm"><code>rm</code></a>
 <a href="#server"><code>server</code></a>
 <a href="#s"><code>s</code></a>
+<a href="#sleep"><code>sleep</code></a>
+<a href="#wake"><code>wake</code></a>
 <a href="#gateway"><code>gateway</code></a>
 <a href="#servers"><code>servers</code></a>
 <a href="#router"><code>router</code></a>
@@ -379,6 +381,9 @@ Options:
                   and exit when the server listens (0), fails (1)
                   or times out (5); human output goes to stderr
   --no-input      Close stdin and set PWT_AGENT=1
+  --names         Serve this run at <worktree>.<project>.localhost:<port>
+                  ($PWT_URL), one cookie jar per worktree
+                  (project default: pwt config url_provider names)
   -h, --help      Show this help
 
 Detection order:
@@ -392,6 +397,32 @@ Server runs on port from worktree metadata (usually 50XX).
 ## pwt s {#s}
 
 Alias for [`pwt server`](#server).
+
+## pwt sleep {#sleep}
+
+```
+Usage: pwt sleep <worktree|@> [--force]
+       pwt sleep --idle
+
+Stop a worktree's server and everything its server() started.
+The next request through pwt router, or pwt wake, starts it again.
+  --force   Sleep even when busy or when the router's sleep_veto says no
+  --idle    Every server of this project idle past idle_minutes
+
+Exit 4 when busy or vetoed (the reason is printed). See also: pwt wake
+```
+
+## pwt wake {#wake}
+
+```
+Usage: pwt wake <worktree|@> [--wait] [--timeout N]
+
+Start a sleeping worktree's server (pwt server --bg) and print its URL.
+  --wait       Return when the server listens: 0 ready, 1 boot failed, 5 timeout
+  --timeout N  With --wait: give up after N seconds
+
+Awake already: prints the URL and exits 0. See also: pwt sleep, pwt servers --json
+```
 
 ## pwt gateway {#gateway}
 
@@ -920,6 +951,8 @@ Keys:
   base_port      - Base port for allocation (default: 5000)
   gateway_port   - Stable gateway proxy port
   gateway_host   - Public gateway URL host
+  url_provider   - Browser URL of a worktree: ports (default, localhost:<port>)
+                   or names (<worktree>.<project>.localhost:<port>, one cookie jar each)
   workspace_link - Stable symlink kept pointing at the current worktree (for editors)
 
 Options:

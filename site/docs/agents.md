@@ -198,6 +198,29 @@ output goes to stderr. The same lines stay in
 `~/.pwt/state/<project>/<wt>.boot.jsonl`. A `spawn` line's `detail` names the
 job id and its log; on exit 1, read that log.
 
+## Signed-in browsers: use the worktree's URL
+
+Cookies ignore the port, so `localhost:<port>` of two worktrees share one
+session: signing in as another user in one worktree changes the user of the
+others. When the project uses names (`pwt config url_provider` says `names`,
+or start with `pwt server <wt> --names`), open the URL pwt gives, never
+`localhost:<port>`:
+
+```bash
+pwt info TICKET-123 --json       # "url": "http://ticket-123.myapp.localhost:5012"
+pwt servers --json               # "url" per worktree
+```
+
+A project may give worktrees more names (Pwtfile `ALIASES=branch,ticket,pr`):
+`pwt router aliases --json` lists which host goes where. A `300` with
+`X-Pwt-State: ambiguous` means two worktrees claim that name; use the own
+URL of the one you mean.
+
+A tool that runs something per change can register it by name instead of
+picking ports: `pwt router register <change>.<app> --port auto --start <cmd>
+--cwd <dir> --json`, then `pwt router open <name> --print` for the link.
+Unregister it when the change is gone.
+
 ## Servers that sleep: the router
 
 When the user runs `pwt router`, every worktree has a stable public port
@@ -210,6 +233,14 @@ pwt servers --json               # public_port, last_request_epoch, in_flight, b
 pwt servers stop TICKET-123      # stop its background server
 ```
 
+- `pwt servers --json` says each worktree's `state` (`awake`, `booting`,
+  `asleep`) and gives the `wake` command. To use one: `pwt wake <wt> --wait`
+  (returns when it listens), never a sleep-and-poll loop.
+- A 503 with `X-Pwt-State: booting` is a server starting, not a bug: retry
+  after `Retry-After`, or run the command in the body.
+- `pwt sleep <wt>` exits 4 with a reason when the worktree is busy or the
+  machine's `sleep_veto` keeps it awake. Report the reason; use `--force`
+  only on a server you started.
 - Hit `$PWT_PORT` directly for tests you drive: the router does not idle-stop
   a server that got no traffic through it.
 - `pwt server --bg` exits 4 with "server cap reached" when `max_servers` is

@@ -41,6 +41,12 @@ Lifecycle Hooks:
   hosts()       Extra hostnames for the router's host routing, one per line
                 ("api", or "*" for every label in front). Only read with
                 "pwt router config host_routing true".
+  aliases()     Other names for $PWT_WORKTREE, one per line (router hosts)
+  pr_lookup()   Open PR numbers for $PWT_BRANCH (pwt router aliases --refresh;
+                default: gh)
+  pr_branch()   The branch of PR $PWT_PR (discovery; default: gh)
+  ticket_branches()  The branches of ticket $PWT_TICKET (discovery; default:
+                the branches on origin that hold the key)
 
 Custom Commands:
   xxx()         Any function becomes "pwt xxx"
@@ -76,6 +82,12 @@ Steps (for guided workflows):
 
 Configuration:
   PORT_BASE=4001         First port for worktrees (main app typically uses 4000)
+  IDLE_FLOOR_MINUTES=2   With router idle_boot_factor: shortest idle window
+  IDLE_MAX_MINUTES=30    Longest idle window (overrides router idle_minutes)
+  ALIASES=branch,ticket,pr  Router hosts per worktree (none unless listed)
+  TICKET_PATTERN='[A-Z]+-[0-9]+'  The project's ticket key (aliases, discovery)
+  DISCOVERY_CREATE=off   off | confirm (a button) | auto: may the router create
+                         a worktree for a name that has none (default off)
 
 Environment Variables (available in Pwtfile):
   $PWT_PORT              Allocated port for this worktree (e.g., 5001)
@@ -92,7 +104,9 @@ Environment Variables (available in Pwtfile):
   $PWT_CHANGED_FILES     In repoint(): changed paths, one per line
   $PWT_PREVIOUS_COMMIT   In repoint(): the commit the worktree was on
   $PWT_HOST $PWT_URL $PWT_HOSTS $PWT_DOMAIN $PWT_HOST_<ALIAS>
-                         Router host names (empty unless host_routing is on)
+                         Host names (empty unless router host_routing is on
+                         or url_provider is names: pwt config url_provider names)
+  $PWT_URL_PROVIDER      "names" for one run (pwt server --names), else empty
   $MAIN_APP              Path to main app (useful for copying files)
 
 Helper Functions:
@@ -121,7 +135,7 @@ Example:
       ./scripts/setup
   }
   server() { exec env PORT="$PWT_PORT" ./scripts/dev; }
-  browse() { open "http://localhost:$PWT_PORT"; }
+  browse() { open "${PWT_URL:-http://localhost:$PWT_PORT}"; }
 
 
 GLOBAL PWTFILE

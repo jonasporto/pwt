@@ -193,3 +193,12 @@ http.get({ host: "127.0.0.1", port: Number(port), path: "/", headers: { host, ac
     [ "$output" = "303" ]
     wait_for "[ -d '$TEST_WORKTREES/ABC-7-cart' ]" 30
 }
+
+@test "remote mode: DISCOVERY_CREATE=auto acts as confirm" {
+    echo "DISCOVERY_CREATE=auto" >>"$TEST_REPO/Pwtfile"
+    run "$PWT_BIN" router resolve abc-7.test-project.localhost --json
+    [[ "$output" == *'"create":"auto"'* ]]
+    "$PWT_BIN" router config remote true >/dev/null
+    run "$PWT_BIN" router resolve abc-7.test-project.localhost --json
+    [[ "$output" == *'"create":"confirm"'* ]]
+}

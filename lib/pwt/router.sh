@@ -38,7 +38,9 @@ idle_floor_minutes	2	Shortest adaptive idle window
 max_servers	0	Machine-wide cap on running pwt servers (0 = no cap)
 sleep_veto		Command asked before a server sleeps; non-zero exit keeps it awake
 expose_logs	true	Show the job log tail on the router failure page
-wake_on	any	What wakes a server and keeps it awake: any request, or navigate (a page the person opens; websockets and fetches alone never do)'
+wake_on	any	What wakes a server and keeps it awake: any request, or navigate (a page the person opens; websockets and fetches alone never do)
+remote	false	Remote mode (a VPS behind a TLS proxy): listen outside loopback needs trusted_proxies, no log tails, status only on loopback, DISCOVERY_CREATE=auto acts as confirm
+trusted_proxies		Comma-separated IPs or IPv4 CIDRs whose X-Forwarded-* headers are kept in remote mode (others are replaced)'
 
 _router_dir() {
 	echo "$PWT_DIR/router"
@@ -54,6 +56,25 @@ _router_log_file() {
 
 _router_activity_file() {
 	echo "$PWT_DIR/router/activity"
+}
+
+# Is every address in <listen> loopback (127.0.0.0/8, ::1, localhost)?
+_router_listen_loopback() {
+	local a
+	for a in $(printf '%s' "$1" | tr ',' ' '); do
+		case "$a" in
+		127.* | ::1 | localhost) ;;
+		*) return 1 ;;
+		esac
+	done
+	return 0
+}
+
+# Remote mode may listen outside loopback only with trusted proxies
+# declared: X-Forwarded-* from anyone else are replaced, never believed.
+# Usage: _router_listen_allowed <listen> <trusted_proxies>
+_router_listen_allowed() {
+	_router_listen_loopback "$1" || [ -n "$2" ]
 }
 
 _router_key_default() {
@@ -780,6 +801,24 @@ _router_set_option() {
 			return "$EXIT_USAGE"
 		fi
 		;;
+	remote)
+		if [ "$value" != true ] && [ "$value" != false ]; then
+			pwt_error "Error: remote is true or false"
+			return "$EXIT_USAGE"
+		fi
+		if [ "$value" = true ] && ! _router_listen_allowed "$(_router_get listen)" "$(_router_get trusted_proxies)"; then
+			pwt_error "Error: remote mode with listen $(_router_get listen) needs trusted_proxies (the TLS proxy in front)"
+			echo "  Set it first: pwt router config trusted_proxies 127.0.0.1" >&2
+			echo "  Or listen on loopback only: pwt router config listen 127.0.0.1,::1" >&2
+			return "$EXIT_USAGE"
+		fi
+		;;
+	trusted_proxies)
+		if [ -n "$value" ] && ! [[ "$value" =~ ^[0-9A-Fa-f:.,/]+$ ]]; then
+			pwt_error "Error: trusted_proxies takes IPs or IPv4 CIDRs, comma-separated (got '$value')"
+			return "$EXIT_USAGE"
+		fi
+		;;
 	host_routing | expose_logs)
 		if [ "$value" != true ] && [ "$value" != false ]; then
 			pwt_error "Error: $key is true or false"
@@ -799,6 +838,14 @@ _router_set_option() {
 		fi
 		;;
 	esac
+	# Remote mode: an address outside loopback is reachable by anyone who
+	# can reach the machine, so it needs the proxy in front declared
+	if [ "$key" = listen ] && [ "$(_router_get remote)" = true ] &&
+		! _router_listen_allowed "$value" "$(_router_get trusted_proxies)"; then
+		pwt_error "Error: remote mode refuses listen $value without trusted_proxies"
+		echo "  Declare the TLS proxy in front: pwt router config trusted_proxies <ip>" >&2
+		return "$EXIT_USAGE"
+	fi
 	state_set "$PWT_DIR/config" "router.$key" "$value"
 }
 
@@ -912,6 +959,13 @@ Policy (pwt router config <key> <value>):
   wake_on any         any request wakes and keeps a server awake; navigate:
                       only a page the person opens (a websocket or a fetch
                       alone never wakes it nor keeps it awake)
+
+Remote mode (off by default): pwt router config remote true, for a server
+behind a TLS proxy that authenticates people. A listen address outside
+loopback then needs trusted_proxies (the proxy's IPs or IPv4 CIDRs), whose
+X-Forwarded-* are the only ones kept; no log tails reach visitors, the
+status page answers only on the machine, DISCOVERY_CREATE=auto acts as
+confirm. GET /__pwt/health answers 200 on the router port for a load balancer.
 
 Host routing (off by default): pwt router config host_routing true routes
 <worktree>.<project>.localhost on the router port; a Pwtfile hosts()
@@ -1047,6 +1101,9 @@ _router_resolve() {
 				awk -v l="$label" '{ s = tolower($0); gsub(/[^a-z0-9-]/, "-", s); gsub(/-+/, "-", s); sub(/^-/, "", s); sub(/-$/, "", s); if (s == l) print }') || branches=""
 		fi
 		case "${DISCOVERY_CREATE:-off}" in off | confirm | auto) create="${DISCOVERY_CREATE:-off}" ;; *) create=off ;; esac
+		# Remote: every visitor is someone else. auto would let any of them
+		# check out and run a branch; the confirm button is the most it gets
+		[ "$create" = auto ] && [ "$(_router_get remote)" = true ] && create=confirm
 		printf 'meta\t%s\t%s\t%s\t%s\n' "$project" "$label" "$kind" "$create"
 		printf '%s\n' "$branches" | awk 'NF && $0 != "HEAD" && !seen[$0]++' | while IFS= read -r b; do
 			wt=""

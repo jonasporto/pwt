@@ -511,3 +511,111 @@ s.on("error", (e) => { console.error(e.message); process.exit(1); });
     listening "$port"
     kill "$ws" 2>/dev/null || true
 }
+
+# ============================================
+# Remote mode (opt-in): a VPS behind a TLS proxy
+# ============================================
+
+# GET with extra headers ("Name: value" pairs); prints "<status> <body>"
+http_get_h() {
+    local port="$1" path="$2"
+    shift 2
+    node -e '
+const http = require("http");
+const [port, path, ...pairs] = process.argv.slice(1);
+const headers = { accept: "*/*" };
+for (const p of pairs) { const i = p.indexOf(":"); headers[p.slice(0, i).toLowerCase()] = p.slice(i + 1).trim(); }
+http.get({host: "127.0.0.1", port: Number(port), path, headers}, (res) => {
+  let body = ""; res.on("data", (c) => body += c);
+  res.on("end", () => process.stdout.write(res.statusCode + " " + body));
+}).on("error", (e) => { console.error(e.message); process.exit(1); });
+' "$port" "$path" "$@"
+}
+
+@test "remote mode: listening outside loopback needs trusted_proxies" {
+    # Not remote: any listen address, as before
+    run "$PWT_BIN" router config listen 0.0.0.0
+    [ "$status" -eq 0 ]
+    run "$PWT_BIN" router config remote true
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"trusted_proxies"* ]]
+
+    "$PWT_BIN" router config trusted_proxies 127.0.0.1 >/dev/null
+    run "$PWT_BIN" router config remote true
+    [ "$status" -eq 0 ]
+
+    # Remote on loopback, then a move outside it without proxies: refused
+    "$PWT_BIN" router config trusted_proxies --unset >/dev/null
+    "$PWT_BIN" router config listen 127.0.0.1 >/dev/null
+    run "$PWT_BIN" router config listen 0.0.0.0
+    [ "$status" -eq 2 ]
+    run "$PWT_BIN" router config trusted_proxies 'not an ip'
+    [ "$status" -eq 2 ]
+}
+
+@test "remote mode: a hand-edited config listening outside loopback without proxies does not start" {
+    printf 'router.port=%s\nrouter.port_offset=200\nrouter.listen=0.0.0.0\nrouter.remote=true\n' \
+        "$TEST_ROUTER_PORT" >|"$PWT_DIR/config"
+    run "$PWT_BIN" router up
+    [ "$status" -ne 0 ]
+    grep -q "refuses to listen on 0.0.0.0 without trusted_proxies" "$PWT_DIR/router/router.log"
+}
+
+@test "/__pwt/health answers on the router port" {
+    start_router
+    run http_get "$TEST_ROUTER_PORT" /__pwt/health
+    [[ "$output" == '200 {"ok":true'* ]]
+}
+
+@test "remote mode: forwarding headers count only from a trusted proxy" {
+    "$PWT_BIN" create REMOTE-FWD HEAD >/dev/null
+    local pub
+    pub=$(($(state_get_port REMOTE-FWD) + 200))
+    "$PWT_BIN" router config trusted_proxies 10.9.9.9 >/dev/null
+    "$PWT_BIN" router config remote true >/dev/null
+    "$PWT_BIN" router config hold_seconds 15 >/dev/null
+    start_router
+
+    # From an untrusted peer: the router's own values, never the client's
+    run http_get_h "$pub" / "X-Forwarded-For: 6.6.6.6" "X-Forwarded-Proto: https"
+    [[ "$output" == "200 REMOTE-FWD|127.0.0.1|127.0.0.1:$pub|http|$pub"* ]]
+
+    # From the proxy: kept, with the proxy appended
+    "$PWT_BIN" router config trusted_proxies 127.0.0.0/8 >/dev/null
+    sleep 2.5 # the router rereads its config every 2 s
+    run http_get_h "$pub" / "X-Forwarded-For: 6.6.6.6" "X-Forwarded-Proto: https"
+    [[ "$output" == "200 REMOTE-FWD|6.6.6.6, 127.0.0.1|127.0.0.1:$pub|https|$pub"* ]]
+}
+
+@test "not remote: forwarding headers pass as before" {
+    "$PWT_BIN" create LOCAL-FWD HEAD >/dev/null
+    local pub
+    pub=$(($(state_get_port LOCAL-FWD) + 200))
+    "$PWT_BIN" router config hold_seconds 15 >/dev/null
+    start_router
+    run http_get_h "$pub" / "X-Forwarded-Proto: https"
+    [[ "$output" == "200 LOCAL-FWD|127.0.0.1|127.0.0.1:$pub|https|$pub"* ]]
+}
+
+@test "remote mode: the status page is only for the person at the machine" {
+    "$PWT_BIN" router config remote true >/dev/null
+    start_router
+    run http_get "$TEST_ROUTER_PORT" /__pwt/status
+    [[ "$output" == "200 "* ]]
+    run http_get_h "$TEST_ROUTER_PORT" /__pwt/status "X-Forwarded-For: 6.6.6.6"
+    [[ "$output" == "404 "* ]]
+}
+
+@test "remote mode: the failure page never shows the log tail" {
+    "$PWT_BIN" create REMOTE-NOLOG HEAD >/dev/null
+    local pub
+    pub=$(($(state_get_port REMOTE-NOLOG) + 200))
+    touch "$TEST_REPO/.crash"
+    "$PWT_BIN" router config remote true >/dev/null
+    start_router
+
+    http_get "$pub" /api >/dev/null || true
+    run http_get "$pub" /__pwt/boot
+    [[ "$output" == *'"state":"failed"'* ]]
+    [[ "$output" != *"boom: missing dependency"* ]]
+}

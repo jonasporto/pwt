@@ -705,6 +705,67 @@ Routing by host name on the router's own port (`<worktree>.<project>.localhost`,
 with extra names from a Pwtfile `hosts()` function) is available behind
 `pwt router config host_routing true`; run `pwt router help` for its settings.
 
+### Remote mode: branch previews on a server
+
+The router can serve worktrees on a server (a VPS with a wildcard name,
+`*.preview.example.com`) behind a TLS proxy that authenticates people. pwt
+does no TLS and no authentication itself; `remote` only makes the router
+safe to put behind them. It is off by default, and nothing changes on a
+laptop.
+
+```bash
+pwt router config domain preview.example.com
+pwt router config host_routing true
+pwt router config scheme https          # $PWT_URL says https (default port)
+pwt router config trusted_proxies 127.0.0.1   # the proxy runs on this host
+pwt router config remote true
+pwt router up --foreground              # under systemd
+```
+
+With `remote true`:
+
+- A `listen` address outside loopback is refused until `trusted_proxies`
+  names the proxy; the router will not start with one either.
+- `X-Forwarded-*` headers count only from `trusted_proxies` (IPs or IPv4
+  CIDRs). From anyone else they are replaced, so a client cannot claim
+  `X-Forwarded-Proto: https` or another address.
+- Failure pages never show log tails or step details (as if `expose_logs`
+  were false), and the status page answers only on the machine itself.
+- A Pwtfile's `DISCOVERY_CREATE=auto` acts as `confirm`: every visitor is
+  someone else, and nobody should check out and run a branch by visiting a
+  link.
+- `GET /__pwt/health` on the router port answers 200 for a load balancer
+  (in any mode).
+
+In front, one of:
+
+- **Caddy with a wildcard certificate (DNS-01).** On-demand TLS issues one
+  certificate per branch name and runs into rate limits; a wildcard
+  certificate needs a DNS provider module (`caddy-dns/<provider>`).
+
+  ```text
+  *.preview.example.com {
+      tls {
+          dns <provider> {env.DNS_API_TOKEN}
+      }
+      # Your auth service's forward-auth endpoint (this one is Authelia's)
+      forward_auth 127.0.0.1:9091 {
+          uri /api/authz/forward-auth
+          copy_headers Remote-User Remote-Email
+      }
+      reverse_proxy 127.0.0.1:7600
+  }
+  ```
+
+- **A Cloudflare Tunnel** with a wildcard public hostname pointed at
+  `http://127.0.0.1:7600` and Cloudflare Access in front; the tunnel
+  connects from the server, so no port is open to the internet.
+
+Whatever authenticates (Authelia, oauth2-proxy, Access) sits in front:
+pwt never sees a password. Branch code runs with the server's secrets, so
+run the router as a user that has only what previews need (or inside a
+container), and keep `max_servers` set: every visitor can wake a server.
+
 ---
 
 ## Repoint

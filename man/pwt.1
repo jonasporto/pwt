@@ -324,6 +324,11 @@ the last good boot time), \fBidle_floor_minutes\fR (2), \fBsleep_veto\fR
 (a command asked before any sleep; non-zero exit keeps the server awake),
 \fBwake_on\fR (any; navigate: only a page the person opens wakes a server
 and keeps it awake, a websocket or a fetch alone gets 503 asleep),
+\fBremote\fR (false; true for a server behind a TLS proxy: a \fBlisten\fR
+outside loopback needs \fBtrusted_proxies\fR, X\-Forwarded\-* count only
+from them, no log tails, the status page only on the machine,
+DISCOVERY_CREATE=auto acts as confirm), \fBtrusted_proxies\fR (IPs or IPv4
+CIDRs), \fBGET /__pwt/health\fR answers 200 on the router port,
 \fBmax_servers\fR (0 = no cap; the
 main app is never counted nor stopped), \fBboot_timeout\fR,
 \fBhold_seconds\fR, \fBexpose_logs\fR, and the opt-in host routing keys

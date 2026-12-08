@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Remote mode, opt-in: `pwt router config remote true` for a router on a
+  server behind a TLS proxy that authenticates people. A `listen` address
+  outside loopback then needs `trusted_proxies` (IPs or IPv4 CIDRs) and the
+  router refuses to start without it; `X-Forwarded-*` headers count only
+  from those proxies (anyone else's are replaced); failure pages show no
+  log tail or step details; the status page answers only on the machine;
+  a Pwtfile's `DISCOVERY_CREATE=auto` acts as `confirm`. The README shows
+  Caddy with a DNS-01 wildcard certificate or a Cloudflare Tunnel, with
+  `forward_auth` or Access in front; pwt ships no authentication. Off by
+  default: a laptop's router behaves as before.
+- `GET /__pwt/health` on the router port answers 200 (for a load balancer).
 - `pwt doctor` checks, when a project uses names (names mode or router host
   routing), that its `*.<project>.localhost` names resolve to loopback with
   the system resolver: browsers do it on their own, but curl, agents and

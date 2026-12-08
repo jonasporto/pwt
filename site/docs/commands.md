@@ -502,6 +502,13 @@ Policy (pwt router config <key> <value>):
                       only a page the person opens (a websocket or a fetch
                       alone never wakes it nor keeps it awake)
 
+Remote mode (off by default): pwt router config remote true, for a server
+behind a TLS proxy that authenticates people. A listen address outside
+loopback then needs trusted_proxies (the proxy's IPs or IPv4 CIDRs), whose
+X-Forwarded-* are the only ones kept; no log tails reach visitors, the
+status page answers only on the machine, DISCOVERY_CREATE=auto acts as
+confirm. GET /__pwt/health answers 200 on the router port for a load balancer.
+
 Host routing (off by default): pwt router config host_routing true routes
 <worktree>.<project>.localhost on the router port; a Pwtfile hosts()
 declares extra names ("api", or "*" for every label in front).

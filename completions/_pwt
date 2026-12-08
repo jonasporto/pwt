@@ -256,6 +256,8 @@ _pwt_router_keys() {
         'expose_logs:Show log tail on the failure page'
         'sleep_veto:Command asked before a server sleeps'
         'wake_on:What wakes a server: any or navigate'
+        'remote:Remote mode behind a TLS proxy'
+        'trusted_proxies:Proxies whose X-Forwarded-* are kept'
         'idle_boot_factor:Idle window as a multiple of boot time'
         'idle_floor_minutes:Shortest adaptive idle window'
         'worktree_alias_template:Hostname of a worktree alias'

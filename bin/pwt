@@ -6699,7 +6699,7 @@ _implicit_cd_target_candidate() {
 # Usage: is_builtin_command <word>
 is_builtin_command() {
     case "${1:-}" in
-        init | discover | create | add | track | adopt | setup | list | ls | tree | skill | status | info | show | current | use | ps1 | remove | rm | server | s | gateway | servers | router | repoint | repair | fix | auto-remove | cleanup | restore | fix-port | meta | m | alias | config | cd | _cd | run | environment | editor | e | editor:* | diff | copy | cp | for-each | steps | step | doctor | state | migrate | self | versions | which | logs | jobs | ports | patch | select | _select | shell-init | setup-shell | project | port | version | help | -h | --help | plugin)
+        init | discover | create | add | track | adopt | setup | list | ls | tree | skill | status | info | show | current | use | ps1 | remove | rm | server | s | sleep | wake | gateway | servers | router | repoint | repair | fix | auto-remove | cleanup | restore | fix-port | meta | m | alias | config | cd | _cd | run | environment | editor | e | editor:* | diff | copy | cp | for-each | steps | step | doctor | state | migrate | self | versions | which | logs | jobs | ports | patch | select | _select | shell-init | setup-shell | project | port | version | help | -h | --help | plugin)
             return 0
             ;;
     esac
@@ -8782,6 +8782,8 @@ Development:
   gateway [action]               Stable gateway to a worktree server
   servers [--all|--json]         Show project server status
   servers stop <worktree>        Stop a worktree's pwt server (--idle: refuse while busy)
+  sleep <worktree>|--idle        Stop a worktree's whole dev set (veto: router sleep_veto)
+  wake <worktree> [--wait]       Start it again; --wait returns when it listens
   router [action]                Stable public port per worktree (port + 10000):
                                  wakes a stopped server on request, stops idle
                                  ones, caps running servers (pwt router help)
@@ -8912,6 +8914,8 @@ Steps (for guided workflows):
 
 Configuration:
   PORT_BASE=4001         First port for worktrees (main app typically uses 4000)
+  IDLE_FLOOR_MINUTES=2   With router idle_boot_factor: shortest idle window
+  IDLE_MAX_MINUTES=30    Longest idle window (overrides router idle_minutes)
 
 Environment Variables (available in Pwtfile):
   $PWT_PORT              Allocated port for this worktree (e.g., 5001)
@@ -9065,6 +9069,8 @@ show_help_brief() {
     echo "  gateway [action]               Stable gateway to a worktree server"
     echo "  servers [--all|--json]         Show project server status"
     echo "  servers stop <worktree>        Stop a worktree's pwt server (--idle)"
+    echo "  sleep <worktree>|--idle        Stop a worktree's whole dev set"
+    echo "  wake <worktree> [--wait]       Start it again; --wait returns when it listens"
     echo "  router [action]                Stable public port per worktree; wakes and idles servers"
     echo "  repoint <worktree> <ref>       Move a worktree to another commit, detached (--stop)"
     echo "  fix-port [worktree]            Fix port conflict"
@@ -9111,7 +9117,7 @@ show_help_brief() {
     echo "  jobs wait <id|worktree>        Block until a job finishes (--timeout)"
     echo "  server wait [worktree]         Block until server is ready (--timeout)"
     echo "  server <wt> --bg --progress json  Start + JSON boot steps; exit 0 ready, 1 fail, 5 timeout"
-    echo "  servers --json                 JSON server state (public port, boot summary)"
+    echo "  servers --json                 JSON server state (url, awake/booting/asleep, boot summary)"
     echo "  router status --json           JSON router state and policy"
     echo "  patch apply <wt> - --json      Apply a mailbox from stdin; exit 0 applied, 4 refused, 1 aborted"
     echo "  Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 conflict, 5 timeout, 6 missing dep"
@@ -9216,7 +9222,7 @@ cmd_help() {
             load_module project
             "cmd_$topic" --help
             ;;
-        gateway | servers)
+        gateway | servers | sleep | wake)
             load_module gateway
             "cmd_$topic" --help
             ;;
@@ -10192,6 +10198,18 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
             shift
             load_module gateway
             cmd_servers "$@"
+            ;;
+        sleep)
+            require_project
+            shift
+            load_module gateway
+            cmd_sleep "$@"
+            ;;
+        wake)
+            require_project
+            shift
+            load_module gateway
+            cmd_wake "$@"
             ;;
         repoint)
             require_project

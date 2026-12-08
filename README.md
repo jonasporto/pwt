@@ -564,6 +564,30 @@ forwards to it, HTTP and WebSocket, with `X-Forwarded-For/Host/Proto/Port`.
   the least recently used idle server, and exits 4 when every one is busy.
   The main app (`@`) is never counted nor stopped.
 
+- **Sleep and wake.** `pwt sleep <wt>` stops a worktree's whole dev set
+  (the server job and everything its `server()` started: web, watchers,
+  workers); `pwt sleep --idle` does what the router does on its own, now.
+  `pwt wake <wt> --wait` starts it and returns when it listens, for scripts
+  and agents. `pwt servers --json` gives each worktree's `url`, its
+  `state` (`awake`, `booting`, `asleep`) and the `wake` command.
+- **Visible to machines.** A request that finds no server answers 503 with
+  `X-Pwt-State: booting` (or `failed`), `Retry-After`, and the command that
+  waits for it in the body; the browser gets the boot page.
+- **Adaptive idle.** `pwt router config idle_boot_factor 60` makes each
+  worktree's idle window 60 × its last good boot time, held between
+  `idle_floor_minutes` (2) and `idle_minutes` (30): a server back in 3 s
+  may sleep after 3 minutes, one that takes 40 s to boot keeps 30. A
+  project sets its own floor and ceiling in the Pwtfile with
+  `IDLE_FLOOR_MINUTES=` and `IDLE_MAX_MINUTES=` lines. `0` (the default)
+  keeps the fixed `idle_minutes`. `pwt servers --json` shows each
+  `idle_seconds`.
+- **Veto.** `pwt router config sleep_veto '<command>'` is asked before any
+  sleep (idle stop, cap eviction, `pwt sleep`). It runs with
+  `PWT_PROJECT`, `PWT_WORKTREE`, `PWT_WORKTREE_PATH` and `PWT_PORT`; a
+  non-zero exit keeps the server awake, and its last line is the reason
+  pwt prints. That is where a test run, an agent's lock or anything else
+  that knows a server is in use plugs in. `--force` skips it.
+
 ```bash
 pwt router config max_servers 2
 pwt router config idle_minutes 15

@@ -1,14 +1,14 @@
 # pwt - Power Worktrees bash completion
 # Install: source this file or add to /etc/bash_completion.d/
 
-_pwt_commands="init create add track adopt setup list ls tree skill cd use current info show remove rm server s gateway servers router repoint run environment for-each editor e diff copy repair fix auto-remove cleanup restore patch fix-port doctor state meta m project config port ports plugin setup-shell shell-init steps step alias jobs logs self versions help version"
+_pwt_commands="init create add track adopt setup list ls tree skill cd use current info show remove rm server s sleep wake gateway servers router repoint run environment for-each editor e diff copy repair fix auto-remove cleanup restore patch fix-port doctor state meta m project config port ports plugin setup-shell shell-init steps step alias jobs logs self versions help version"
 
 _pwt_meta_actions="list show set unset import"
 _pwt_project_actions="list init show set path alias"
 _pwt_gateway_actions="init up down start stop restart status use url logs help"
 _pwt_plugin_actions="list install remove create path help"
 _pwt_router_actions="up down start stop restart status routes url config logs help"
-_pwt_router_keys="port_offset port listen host_routing domain template alias_template main_template main_alias_template scheme public_port hold_seconds boot_timeout idle_minutes max_servers expose_logs"
+_pwt_router_keys="port_offset port listen host_routing domain template alias_template main_template main_alias_template scheme public_port hold_seconds boot_timeout idle_minutes max_servers expose_logs sleep_veto"
 
 _pwt_get_worktrees() {
 	pwt list --names 2>/dev/null
@@ -152,6 +152,20 @@ _pwt() {
 			COMPREPLY=($(compgen -W "json" -- "$cur"))
 		else
 			COMPREPLY=($(compgen -W "--bg --progress --count --no-input --names" -- "$cur"))
+		fi
+		;;
+	sleep)
+		if [[ "$prev" == "sleep" ]]; then
+			COMPREPLY=($(compgen -W "--idle @ $(_pwt_get_worktrees)" -- "$cur"))
+		else
+			COMPREPLY=($(compgen -W "--force" -- "$cur"))
+		fi
+		;;
+	wake)
+		if [[ "$prev" == "wake" ]]; then
+			COMPREPLY=($(compgen -W "@ $(_pwt_get_worktrees)" -- "$cur"))
+		else
+			COMPREPLY=($(compgen -W "--wait --timeout" -- "$cur"))
 		fi
 		;;
 	servers)

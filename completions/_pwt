@@ -27,6 +27,8 @@ _pwt_commands() {
         's:Start development server'
         'gateway:Stable gateway to a worktree server'
         'servers:Show project server status'
+        'sleep:Stop a worktree dev set (--idle: all idle ones)'
+        'wake:Start a sleeping worktree (--wait: until it listens)'
         'router:Stable public port per worktree, wake on request'
         'repoint:Move a worktree to another commit, detached'
         'logs:Show background job logs'
@@ -243,6 +245,7 @@ _pwt_router_keys() {
         'idle_minutes:Stop idle servers after N minutes'
         'max_servers:Machine-wide cap on running servers'
         'expose_logs:Show log tail on the failure page'
+        'sleep_veto:Command asked before a server sleeps'
     )
     _describe 'key' keys
 }
@@ -365,6 +368,18 @@ _pwt() {
                         case $CURRENT in
                             4|5) _pwt_worktrees "$_project" ;;
                             *) _message 'file patterns' ;;
+                        esac
+                        ;;
+                    sleep)
+                        case $CURRENT in
+                            4) _alternative 'worktrees:worktree:_pwt_worktrees "$_project"' 'flags:flag:((--idle\:"Every idle server"))' ;;
+                            *) _arguments '--force[Sleep even when busy or vetoed]' ;;
+                        esac
+                        ;;
+                    wake)
+                        case $CURRENT in
+                            4) _pwt_worktrees "$_project" ;;
+                            *) _arguments '--wait[Return when it listens]' '--timeout[Seconds to wait]:seconds:' ;;
                         esac
                         ;;
                     servers)
@@ -523,6 +538,18 @@ _pwt() {
                         case $CURRENT in
                             3|4) _pwt_worktrees ;;
                             *) _message 'file patterns' ;;
+                        esac
+                        ;;
+                    sleep)
+                        case $CURRENT in
+                            3) _alternative 'worktrees:worktree:_pwt_worktrees' 'flags:flag:((--idle\:"Every idle server"))' ;;
+                            *) _arguments '--force[Sleep even when busy or vetoed]' ;;
+                        esac
+                        ;;
+                    wake)
+                        case $CURRENT in
+                            3) _pwt_worktrees ;;
+                            *) _arguments '--wait[Return when it listens]' '--timeout[Seconds to wait]:seconds:' ;;
                         esac
                         ;;
                     servers)

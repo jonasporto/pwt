@@ -639,6 +639,13 @@ _servers_print_row() {
 	printf "%-24s %-8s %-10s %-18s %s\n" "$name" "${port:-"-"}" "$listening" "$job_status" "$markers"
 	[ -n "$branch" ] && printf "  branch: %s\n" "$branch"
 	printf "  path:   %s\n" "$path"
+	local activity
+	load_module router
+	activity=$(router_activity "$CURRENT_PROJECT" "$name")
+	[ -n "$activity" ] && printf "  last request: %s\n" "$(_servers_ago "${activity%% *}")"
+	if [ "$listening" != listening ] && [ "$job_status" = "-" ]; then
+		printf "  asleep: wake with %s\n" "$(_servers_wake_command "$name")"
+	fi
 
 	# Other running jobs for this worktree (workers, custom commands)
 	local extra_jobs="" wt cmd id st
@@ -653,13 +660,47 @@ _servers_print_row() {
 	return 0
 }
 
+# "12 min ago" for an epoch
+_servers_ago() {
+	local then="$1" secs
+	[[ "$then" =~ ^[0-9]+$ ]] || {
+		echo "-"
+		return 0
+	}
+	secs=$(($(date +%s) - then))
+	[ "$secs" -lt 0 ] && secs=0
+	if [ "$secs" -lt 60 ]; then
+		echo "${secs} s ago"
+	elif [ "$secs" -lt 3600 ]; then
+		echo "$((secs / 60)) min ago"
+	else
+		echo "$((secs / 3600)) h ago"
+	fi
+}
+
+# The exact command that wakes a worktree and waits for it, from anywhere
+_servers_wake_command() {
+	echo "pwt --project $CURRENT_PROJECT wake $1 --wait"
+}
+
+# awake (listening), booting (a server job, not listening yet) or asleep
+_servers_state() {
+	local listening="$1" job="$2"
+	if [ "$listening" = true ]; then
+		echo awake
+	elif [ -n "$job" ]; then
+		echo booting
+	else
+		echo asleep
+	fi
+}
+
 # Boot summary of one worktree as a JSON object:
 #   {"state":"booting|done|failed|none","duration_ms":N,"last_good_ms":N}
 # last_good_ms is the most recent successful boot, the wait estimate.
 _servers_boot_json() {
-	local file prev line state dur good
+	local file line state dur good
 	file=$(_boot_file "$1" "$2")
-	prev="${file%.jsonl}.prev.jsonl"
 	line=$(grep '"step":"boot"' "$file" 2>/dev/null | tail -1)
 	case "$line" in
 	*'"state":"done"'*) state=done ;;
@@ -668,12 +709,8 @@ _servers_boot_json() {
 	*) state=none ;;
 	esac
 	dur=$(printf '%s' "$line" | sed -n 's/.*"duration_ms":\([0-9][0-9]*\).*/\1/p')
-	if [ "$state" = done ]; then
-		good="$dur"
-	else
-		good=$(grep '"step":"boot","state":"done"' "$prev" 2>/dev/null | tail -1 |
-			sed -n 's/.*"duration_ms":\([0-9][0-9]*\).*/\1/p')
-	fi
+	load_module router
+	good=$(router_last_good_boot_ms "$1" "$2")
 	printf '{"state":"%s","duration_ms":%s,"last_good_ms":%s}' \
 		"$state" "$(json_num_or_null "$dur")" "$(json_num_or_null "$good")"
 }
@@ -726,6 +763,11 @@ _servers_stop() {
 		pwt_error "Busy: $name has a request or another pwt job in flight; not stopping"
 		return $EXIT_CONFLICT
 	fi
+	local veto
+	if [ "$idle" = true ] && veto=$(router_sleep_vetoed "$CURRENT_PROJECT" "$name"); then
+		pwt_error "Kept awake: $name ($veto)"
+		return $EXIT_CONFLICT
+	fi
 	local rc=0
 	router_stop_instance "$CURRENT_PROJECT" "$name" || rc=$?
 	if [ "$rc" -eq "$EXIT_NOT_FOUND" ]; then
@@ -735,6 +777,206 @@ _servers_stop() {
 	fi
 	[ "$idle" = true ] && events_append "$CURRENT_PROJECT" "$name" "server_idle_stop" ""
 	return "$rc"
+}
+
+# Resolve <target> (a worktree name, a path, or @) to its pwt name
+_servers_resolve_name() {
+	local target="$1" path
+	if [ -z "$target" ] || [ "$target" = "@" ]; then
+		echo "@"
+		return 0
+	fi
+	path=$(resolve_worktree_path "$target" 2>/dev/null || true)
+	[ -n "$path" ] && [ -d "$path" ] || return "$EXIT_NOT_FOUND"
+	basename "$path"
+}
+
+_servers_port_of() {
+	if [ "$1" = "@" ]; then
+		echo "${BASE_PORT:-5000}"
+	else
+		get_metadata "$1" "port"
+	fi
+}
+
+# pwt wake <worktree|@> [--wait] [--timeout N]
+# Start a sleeping worktree's server in the background (the same start the
+# router does on a request) and print the URL to open. --wait returns when
+# it listens: 0 ready, 1 the boot failed, 5 timeout. Awake already: prints
+# the URL, exit 0.
+cmd_wake() {
+	local target="" wait=false timeout=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--wait)
+			wait=true
+			shift
+			;;
+		--timeout)
+			timeout="${2:-}"
+			shift 2 || shift
+			;;
+		--timeout=*)
+			timeout="${1#--timeout=}"
+			shift
+			;;
+		-h | --help)
+			echo "Usage: pwt wake <worktree|@> [--wait] [--timeout N]"
+			echo ""
+			echo "Start a sleeping worktree's server (pwt server --bg) and print its URL."
+			echo "  --wait       Return when the server listens: 0 ready, 1 boot failed, 5 timeout"
+			echo "  --timeout N  With --wait: give up after N seconds"
+			echo ""
+			echo "Awake already: prints the URL and exits 0. See also: pwt sleep, pwt servers --json"
+			return 0
+			;;
+		-*)
+			pwt_error "Unknown option: $1"
+			return $EXIT_USAGE
+			;;
+		*)
+			target="$1"
+			shift
+			;;
+		esac
+	done
+	local name port pwt_bin
+	if ! name=$(_servers_resolve_name "$target"); then
+		pwt_error "Error: Worktree not found: $target"
+		return $EXIT_NOT_FOUND
+	fi
+	port=$(_servers_port_of "$name")
+	load_module router
+	router_export_env "$CURRENT_PROJECT" "$name" "$port"
+	local url="${PWT_URL:-${port:+http://localhost:$port}}"
+	if [[ "$port" =~ ^[0-9]+$ ]] && _port_listening_snapshot "$port"; then
+		echo "awake: $url"
+		return 0
+	fi
+	if ! has_pwtfile_command "server"; then
+		pwt_error "Error: $CURRENT_PROJECT has no server() in its Pwtfile; nothing to wake"
+		echo "  Define server() in the Pwtfile (pwt help pwtfile)" >&2
+		return $EXIT_NOT_FOUND
+	fi
+	pwt_bin=$(_pwt_realpath "$0")
+	if ! _servers_job_status_for "$name" | grep -q .; then
+		"$pwt_bin" --project "$CURRENT_PROJECT" server "$name" --bg --no-input >&2 || return $?
+	fi
+	if [ "$wait" = true ]; then
+		"$pwt_bin" --project "$CURRENT_PROJECT" server wait "$name" ${timeout:+--timeout "$timeout"} >&2 || return $?
+		echo "awake: $url"
+	else
+		echo "booting: $url"
+		echo "  wait for it: $(_servers_wake_command "$name")" >&2
+	fi
+	return 0
+}
+
+# pwt sleep <worktree|@> [--force] | pwt sleep --idle
+# Stop a worktree's whole dev set (its pwt server job and every process
+# server() started). Refused (exit 4) while a request or another pwt job is
+# in flight, or when the router's sleep_veto says no; --force skips both.
+# --idle sleeps every server of the project that has seen no request
+# through the router for idle_minutes (what the router does on its own).
+cmd_sleep() {
+	local target="" force=false idle=false
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--force)
+			force=true
+			shift
+			;;
+		--idle)
+			idle=true
+			shift
+			;;
+		-h | --help)
+			echo "Usage: pwt sleep <worktree|@> [--force]"
+			echo "       pwt sleep --idle"
+			echo ""
+			echo "Stop a worktree's server and everything its server() started."
+			echo "The next request through pwt router, or pwt wake, starts it again."
+			echo "  --force   Sleep even when busy or when the router's sleep_veto says no"
+			echo "  --idle    Every server of this project idle past idle_minutes"
+			echo ""
+			echo "Exit 4 when busy or vetoed (the reason is printed). See also: pwt wake"
+			return 0
+			;;
+		-*)
+			pwt_error "Unknown option: $1"
+			return $EXIT_USAGE
+			;;
+		*)
+			target="$1"
+			shift
+			;;
+		esac
+	done
+	load_module router
+	if [ "$idle" = true ]; then
+		_sleep_idle
+		return $?
+	fi
+	if [ -z "$target" ]; then
+		pwt_error "Usage: pwt sleep <worktree|@> [--force] | pwt sleep --idle"
+		return $EXIT_USAGE
+	fi
+	local name port veto
+	if ! name=$(_servers_resolve_name "$target"); then
+		pwt_error "Error: Worktree not found: $target"
+		return $EXIT_NOT_FOUND
+	fi
+	port=$(_servers_port_of "$name")
+	if [ "$force" != true ]; then
+		if _router_instance_busy "$CURRENT_PROJECT" "$name"; then
+			pwt_error "Busy: $name has a request or another pwt job in flight; not sleeping"
+			echo "  Sleep anyway: pwt --project $CURRENT_PROJECT sleep $name --force" >&2
+			return $EXIT_CONFLICT
+		fi
+		if veto=$(router_sleep_vetoed "$CURRENT_PROJECT" "$name"); then
+			pwt_error "Kept awake: $name ($veto)"
+			echo "  Sleep anyway: pwt --project $CURRENT_PROJECT sleep $name --force" >&2
+			return $EXIT_CONFLICT
+		fi
+	fi
+	local rc=0
+	router_stop_instance "$CURRENT_PROJECT" "$name" || rc=$?
+	if [ "$rc" -eq "$EXIT_NOT_FOUND" ]; then
+		if [[ "$port" =~ ^[0-9]+$ ]] && _port_listening_snapshot "$port"; then
+			pwt_error "$name runs outside pwt (port $port): stop it where it runs, with Ctrl-C"
+			return $EXIT_NOT_FOUND
+		fi
+		echo "asleep: $name (already)"
+		return 0
+	fi
+	[ "$rc" -eq 0 ] || return "$rc"
+	events_append "$CURRENT_PROJECT" "$name" "server_sleep" "${force:+force=$force}"
+	echo "asleep: $name (wake: $(_servers_wake_command "$name"))"
+}
+
+# Sleep every running server of the project idle past its window. Only
+# servers the router has seen traffic for: one used straight on its port
+# (an agent's test run) has no activity record and is left alone.
+_sleep_idle() {
+	local now p w act window slept=0 kept=0 out policy
+	policy=$(_router_idle_policy "$CURRENT_PROJECT")
+	now=$(date +%s)
+	while IFS=$'\t' read -r p w _; do
+		[ "$p" = "$CURRENT_PROJECT" ] && [ -n "$w" ] || continue
+		act=$(router_activity "$p" "$w")
+		[ -n "$act" ] || continue
+		window=$(_router_idle_window "$policy" "$p" "$w")
+		[ "$window" -gt 0 ] || continue
+		[ $((now - ${act%% *})) -ge "$window" ] || continue
+		if out=$(_servers_stop "$w" --idle 2>&1); then
+			echo "asleep: $w (last request $(_servers_ago "${act%% *}"), window $((window / 60)) min)"
+			slept=$((slept + 1))
+		else
+			echo "awake: $w ($(printf '%s\n' "$out" | awk 'NF { l = $0 } END { print l }'))"
+			kept=$((kept + 1))
+		fi
+	done <<<"$(_router_instances)"
+	echo "slept $slept, kept $kept awake"
 }
 
 cmd_servers() {
@@ -792,7 +1034,7 @@ cmd_servers() {
 	if [ "$json" = true ]; then
 		load_module router
 		local rows=""
-		local name path port branch listening job marker row activity
+		local name path port branch listening job marker row activity state wake
 		while IFS=$'\t' read -r name path; do
 			[ -n "$name" ] && [ -d "$path" ] || continue
 			port=$(get_metadata "$name" "port")
@@ -806,11 +1048,17 @@ cmd_servers() {
 			if [ "$show_all" = true ] || [ "$listening" = true ] || [ -n "$job" ] || [ -n "$marker" ]; then
 				router_export_env "$CURRENT_PROJECT" "$name" "$port"
 				activity=$(router_activity "$CURRENT_PROJECT" "$name")
-				row=$(printf '{"name":%s,"path":%s,"port":%s,"url":%s,"branch":%s,"listening":%s,"job":%s,"marker":%s,"public_port":%s,"public_url":%s,"last_request_epoch":%s,"in_flight":%s,"boot":%s}' \
+				state=$(_servers_state "$listening" "$job")
+				wake=""
+				[ "$state" = awake ] || wake=$(_servers_wake_command "$name")
+				row=$(printf '{"name":%s,"path":%s,"port":%s,"url":%s,"state":%s,"wake":%s,"idle_seconds":%s,"branch":%s,"listening":%s,"job":%s,"marker":%s,"public_port":%s,"public_url":%s,"last_request_epoch":%s,"in_flight":%s,"boot":%s}' \
 					"$(json_str "$name")" \
 					"$(json_str "$path")" \
 					"$(json_num_or_null "$port")" \
 					"$(json_str_or_null "${PWT_URL:-${port:+http://localhost:$port}}")" \
+					"$(json_str "$state")" \
+					"$(json_str_or_null "$wake")" \
+					"$(json_num_or_null "$(router_idle_seconds "$CURRENT_PROJECT" "$name")")" \
 					"$(json_str "$branch")" \
 					"$listening" \
 					"$(json_str_or_null "$job")" \

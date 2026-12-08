@@ -232,14 +232,28 @@ Show gateway port, daemon status, and current target.
 Show project server status, including gateway target, current worktree,
 listening ports, and background server jobs. By default shows active entries;
 \fB\-\-all\fR includes stopped worktrees. \fB\-\-json\fR rows carry the
-public router port and URL, the last request seen by the router, requests in
-flight, and a boot summary (state, duration, last good duration).
+browser \fBurl\fR, the \fBstate\fR (awake, booting or asleep), the
+\fBwake\fR command for a worktree that is not awake, the public router port
+and URL, the last request seen by the router, requests in flight, and a boot
+summary (state, duration, last good duration).
 .TP
 .B servers stop \fINAME\fR|\fB@\fR [\fB\-\-idle\fR]
 Stop the pwt-managed (background) server jobs of a worktree. Exits 3 when pwt
 runs no server for it (a foreground server is stopped where it runs). With
 \fB\-\-idle\fR, refuses (exit 4) while a request or websocket is in flight
-through the router, or while another pwt job runs for the worktree.
+through the router, or while another pwt job runs for the worktree, or when
+the router's \fBsleep_veto\fR command says no.
+.TP
+.B sleep \fINAME\fR|\fB@\fR [\fB\-\-force\fR] | \fBsleep \-\-idle\fR
+Stop a worktree's whole dev set: its pwt server job and every process its
+\fBserver()\fR started (the job's process group). Refused (exit 4, with the
+reason) while busy or when \fBsleep_veto\fR exits non-zero; \fB\-\-force\fR
+skips both. \fB\-\-idle\fR sleeps every server of the project that the
+router saw no request for in \fBidle_minutes\fR.
+.TP
+.B wake \fINAME\fR|\fB@\fR [\fB\-\-wait\fR] [\fB\-\-timeout\fR \fISECONDS\fR]
+Start a sleeping worktree's server in the background and print its URL.
+\fB\-\-wait\fR returns when it listens: 0 ready, 1 the boot failed, 5 timeout.
 .TP
 .B router up \fR[\fB\-\-port\fR \fIPORT\fR] [\fB\-\-listen\fR \fIADDRS\fR] [\fB\-\-foreground\fR]
 Start the machine-wide router (node). Every worktree of every project gets a
@@ -266,7 +280,11 @@ Print a worktree's URL through the router.
 Show or change router settings, stored as \fBrouter.KEY\fR in
 \fI~/.pwt/config\fR: \fBport_offset\fR, \fBport\fR (status page, 7600),
 \fBlisten\fR (127.0.0.1,::1), \fBidle_minutes\fR (30; 0 never; only servers
-that got router traffic are stopped), \fBmax_servers\fR (0 = no cap; the
+that got router traffic are stopped; the ceiling when adaptive),
+\fBidle_boot_factor\fR (0 = fixed; else the idle window is this many times
+the last good boot time), \fBidle_floor_minutes\fR (2), \fBsleep_veto\fR
+(a command asked before any sleep; non-zero exit keeps the server awake),
+\fBmax_servers\fR (0 = no cap; the
 main app is never counted nor stopped), \fBboot_timeout\fR,
 \fBhold_seconds\fR, \fBexpose_logs\fR, and the opt-in host routing keys
 \fBhost_routing\fR, \fBdomain\fR, \fBtemplate\fR, \fBalias_template\fR,

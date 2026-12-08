@@ -7,6 +7,8 @@
 
 load test_helper
 
+# 49000-49099: own range (nothing listens here; repoint.bats owns 48xxx)
+
 setup() {
     setup_test_env
 
@@ -17,7 +19,7 @@ setup() {
 path=$TEST_REPO
 worktrees_dir=$TEST_WORKTREES
 branch_prefix=test/
-base_port=48100
+base_port=49000
 EOF
 
     cd "$TEST_REPO"
@@ -76,11 +78,11 @@ state_get_port() {
 @test "the main app is <project>.localhost on the base port" {
     "$PWT_BIN" config url_provider names >/dev/null
     cat >>"$TEST_REPO/Pwtfile" <<'EOF'
-PORT_BASE=48100
+PORT_BASE=49000
 EOF
     run "$PWT_BIN" server @
     [ "$status" -eq 0 ]
-    [[ "$output" == *"SERVER host=[test-project.localhost] url=[http://test-project.localhost:48100]"* ]]
+    [[ "$output" == *"SERVER host=[test-project.localhost] url=[http://test-project.localhost:49000]"* ]]
 }
 
 @test "worktree names become host labels: lowercase, [a-z0-9-]" {
@@ -142,12 +144,12 @@ EOF
 
 @test "router host routing keeps its own URL (through the router port)" {
     "$PWT_BIN" config url_provider names >/dev/null
-    printf 'router.port=48390\nrouter.host_routing=true\n' >|"$PWT_DIR/config"
+    printf 'router.port=49090\nrouter.host_routing=true\n' >|"$PWT_DIR/config"
     "$PWT_BIN" create NAMES-ROUTED HEAD >/dev/null
 
     run "$PWT_BIN" test-project NAMES-ROUTED showvars
     [ "$status" -eq 0 ]
-    [[ "$output" == *"url=[http://names-routed.test-project.localhost:48390]"* ]]
+    [[ "$output" == *"url=[http://names-routed.test-project.localhost:49090]"* ]]
 }
 
 @test "servers --json carries each worktree's url" {

@@ -1,0 +1,274 @@
+#!/usr/bin/env bats
+# Sleep and wake: a worktree's whole dev set (its pwt server job: web,
+# watchers, workers) stops when nobody uses it and starts again on demand.
+# Every state is visible to a machine: `servers --json` says awake, booting
+# or asleep; a sleeping name answers 503 with X-Pwt-State and Retry-After;
+# every "asleep" message names the command that wakes it.
+
+load test_helper
+
+setup() {
+    setup_test_env
+    command -v node >/dev/null 2>&1 || skip "node is required for sleep tests"
+
+    export TEST_WORKTREES="$TEST_TEMP_DIR/worktrees"
+    # 49100-49549: own range. Worktree ports base+1.., public ports at +200,
+    # the router's own port at +300: everything below base+350.
+    export TEST_BASE_PORT=$((49100 + (RANDOM % 3) * 50))
+    export TEST_ROUTER_PORT=$((TEST_BASE_PORT + 300))
+    mkdir -p "$TEST_WORKTREES" "$PWT_DIR/projects/test-project"
+    cat >|"$PWT_DIR/projects/test-project/config" <<EOF
+path=$TEST_REPO
+worktrees_dir=$TEST_WORKTREES
+branch_prefix=test/
+base_port=$TEST_BASE_PORT
+EOF
+    printf 'router.port=%s\nrouter.port_offset=200\nrouter.listen=127.0.0.1\n' \
+        "$TEST_ROUTER_PORT" >|"$PWT_DIR/config"
+    export PWT_ROUTER_REFRESH_MS=500
+    export PWT_ROUTER_IDLE_TICK_MS=300
+
+    cd "$TEST_REPO"
+    cat >|"$TEST_REPO/Pwtfile" <<'EOF'
+server() {
+    [ -f "$MAIN_APP/.slow" ] && sleep 3
+    exec node -e '
+require("http").createServer((req, res) => res.end(process.env.PWT_WORKTREE + "\n"))
+  .listen(Number(process.env.PWT_PORT), "127.0.0.1");
+'
+}
+EOF
+}
+
+teardown() {
+    "$PWT_BIN" router down >/dev/null 2>&1 || true
+    "$PWT_BIN" jobs stop --all >/dev/null 2>&1 || true
+    kill_test_jobs
+    sleep 0.5
+    kill_test_jobs
+    if command -v lsof >/dev/null 2>&1 && [ -n "${TEST_BASE_PORT:-}" ]; then
+        local pids
+        pids=$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null |
+            awk -v lo="$TEST_BASE_PORT" -v hi="$((TEST_BASE_PORT + 349))" \
+                'NR > 1 { n = split($9, a, ":"); p = a[n] + 0; if (p >= lo && p <= hi) print $2 }' | sort -u)
+        [ -n "$pids" ] && echo "$pids" | xargs kill -9 2>/dev/null || true
+    fi
+    teardown_test_env
+}
+
+state_get_port() {
+    sed -n 's/^port=//p' "$PWT_DIR/state/test-project/$1.meta"
+}
+
+listening() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+# "<status> <x-pwt-state> <retry-after> <body>" for a GET through node
+http_get_state() {
+    node -e '
+const http = require("http");
+const [port, accept] = process.argv.slice(1);
+http.get({host: "127.0.0.1", port: Number(port), path: "/", headers: {accept}}, (res) => {
+  let b = ""; res.on("data", (c) => b += c);
+  res.on("end", () => process.stdout.write([res.statusCode, res.headers["x-pwt-state"] || "-",
+    res.headers["retry-after"] || "-", b].join(" ")));
+}).on("error", (e) => { console.error(e.message); process.exit(1); });
+' "$1" "${2:-*/*}"
+}
+
+@test "wake --wait starts the server and exits when it listens, printing the URL" {
+    "$PWT_BIN" create SLEEP-WAKE HEAD >/dev/null
+    local port
+    port=$(state_get_port SLEEP-WAKE)
+    ! listening "$port"
+
+    run "$PWT_BIN" wake SLEEP-WAKE --wait
+    [ "$status" -eq 0 ]
+    listening "$port"
+    [[ "$output" == *"http://localhost:$port"* ]]
+
+    # Awake already: nothing to do, same answer
+    run "$PWT_BIN" wake SLEEP-WAKE --wait
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"http://localhost:$port"* ]]
+}
+
+@test "sleep stops the worktree's server job, and servers --json says asleep with the wake command" {
+    "$PWT_BIN" create SLEEP-ONE HEAD >/dev/null
+    local port
+    port=$(state_get_port SLEEP-ONE)
+    "$PWT_BIN" wake SLEEP-ONE --wait >/dev/null
+
+    run "$PWT_BIN" servers --json
+    [[ "$output" == *'"url":"http://localhost:'"$port"'","state":"awake"'* ]]
+
+    run "$PWT_BIN" sleep SLEEP-ONE
+    [ "$status" -eq 0 ]
+    ! listening "$port"
+
+    run "$PWT_BIN" servers --all --json
+    [[ "$output" == *'"url":"http://localhost:'"$port"'","state":"asleep"'* ]]
+    [[ "$output" == *'"wake":"pwt --project test-project wake SLEEP-ONE --wait"'* ]]
+}
+
+@test "servers --json says booting while the server starts" {
+    "$PWT_BIN" create SLEEP-BOOT HEAD >/dev/null
+    local port
+    port=$(state_get_port SLEEP-BOOT)
+    touch "$TEST_REPO/.slow"
+    "$PWT_BIN" server SLEEP-BOOT --bg >/dev/null 2>&1
+
+    run "$PWT_BIN" servers --json
+    [[ "$output" == *'"url":"http://localhost:'"$port"'","state":"booting"'* ]]
+}
+
+@test "a veto command keeps a worktree awake and says why" {
+    "$PWT_BIN" create SLEEP-VETO HEAD >/dev/null
+    local port
+    port=$(state_get_port SLEEP-VETO)
+    "$PWT_BIN" wake SLEEP-VETO --wait >/dev/null
+    # The veto sees which worktree is about to sleep
+    cat >"$TEST_TEMP_DIR/veto" <<'EOF'
+#!/bin/sh
+[ "$PWT_WORKTREE" = SLEEP-VETO ] || exit 0
+echo "an agent is testing $PWT_PROJECT/$PWT_WORKTREE"
+exit 1
+EOF
+    chmod +x "$TEST_TEMP_DIR/veto"
+    "$PWT_BIN" router config sleep_veto "$TEST_TEMP_DIR/veto" >/dev/null
+
+    run "$PWT_BIN" sleep SLEEP-VETO
+    [ "$status" -eq 4 ]
+    [[ "$output" == *"an agent is testing test-project/SLEEP-VETO"* ]]
+    [[ "$output" == *"pwt --project test-project sleep SLEEP-VETO --force"* ]]
+    listening "$port"
+
+    # The router's idle stop runs the same check
+    run "$PWT_BIN" servers stop SLEEP-VETO --idle
+    [ "$status" -eq 4 ]
+    listening "$port"
+
+    run "$PWT_BIN" sleep SLEEP-VETO --force
+    [ "$status" -eq 0 ]
+    ! listening "$port"
+}
+
+@test "sleep --idle sleeps servers past their idle window and keeps recent ones" {
+    "$PWT_BIN" create SLEEP-OLD HEAD >/dev/null
+    "$PWT_BIN" create SLEEP-NEW HEAD >/dev/null
+    local old new now
+    old=$(state_get_port SLEEP-OLD)
+    new=$(state_get_port SLEEP-NEW)
+    "$PWT_BIN" wake SLEEP-OLD --wait >/dev/null
+    "$PWT_BIN" wake SLEEP-NEW --wait >/dev/null
+    "$PWT_BIN" router config idle_minutes 5 >/dev/null
+    now=$(date +%s)
+    mkdir -p "$PWT_DIR/router"
+    printf 'test-project\tSLEEP-OLD\t%s\t0\ntest-project\tSLEEP-NEW\t%s\t0\n' \
+        "$((now - 600))" "$((now - 30))" >|"$PWT_DIR/router/activity"
+
+    run "$PWT_BIN" sleep --idle
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"SLEEP-OLD"* ]]
+    ! listening "$old"
+    listening "$new"
+}
+
+@test "a sleeping name answers 503 with X-Pwt-State and Retry-After, then wakes" {
+    "$PWT_BIN" create SLEEP-HTTP HEAD >/dev/null
+    local port pub
+    port=$(state_get_port SLEEP-HTTP)
+    pub=$((port + 200))
+    touch "$TEST_REPO/.slow"
+    "$PWT_BIN" router config hold_seconds 1 >/dev/null
+    run "$PWT_BIN" router up
+    [ "$status" -eq 0 ]
+
+    run http_get_state "$pub"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "503 booting 5 "* ]]
+    [[ "$output" == *"pwt --project test-project wake SLEEP-HTTP --wait"* ]]
+
+    # The browser's boot page carries the state too
+    run http_get_state "$pub" "text/html"
+    [[ "$output" == "503 booting "* ]]
+
+    wait_for "listening $port" 15
+    run http_get_state "$pub"
+    [[ "$output" == "200 - - SLEEP-HTTP"* ]]
+}
+
+# A finished boot of <ms> milliseconds, as pwt server records it
+record_boot() {
+    mkdir -p "$PWT_DIR/state/test-project"
+    printf '{"step":"boot","state":"done","duration_ms":%s,"ts_ms":1}\n' "$2" \
+        >|"$PWT_DIR/state/test-project/$1.boot.jsonl"
+}
+
+# The idle window (8th column of routes --porcelain) of a worktree
+idle_seconds_of() {
+    "$PWT_BIN" router routes --porcelain | awk -F'\t' -v w="$1" '$3 == w && $5 == "" { print $8 }'
+}
+
+@test "idle window is fixed idle_minutes unless idle_boot_factor is set" {
+    "$PWT_BIN" create IDLE-FIXED HEAD >/dev/null
+    record_boot IDLE-FIXED 5000
+    "$PWT_BIN" router config idle_minutes 30 >/dev/null
+
+    run idle_seconds_of IDLE-FIXED
+    [ "$output" = "1800" ]
+}
+
+@test "adaptive idle: factor x last good boot, held between floor and idle_minutes" {
+    "$PWT_BIN" create IDLE-MID HEAD >/dev/null
+    "$PWT_BIN" create IDLE-FAST HEAD >/dev/null
+    "$PWT_BIN" create IDLE-SLOW HEAD >/dev/null
+    "$PWT_BIN" create IDLE-NEVER HEAD >/dev/null
+    record_boot IDLE-MID 5000    # 5 s x 60 = 300 s
+    record_boot IDLE-FAST 500    # 30 s, under the 2 min floor
+    record_boot IDLE-SLOW 100000 # 6000 s, over the 30 min ceiling
+    "$PWT_BIN" router config idle_minutes 30 >/dev/null
+    "$PWT_BIN" router config idle_boot_factor 60 >/dev/null
+    "$PWT_BIN" router config idle_floor_minutes 2 >/dev/null
+
+    [ "$(idle_seconds_of IDLE-MID)" = "300" ]
+    [ "$(idle_seconds_of IDLE-FAST)" = "120" ]
+    [ "$(idle_seconds_of IDLE-SLOW)" = "1800" ]
+    # Never booted: nothing measured, the ceiling
+    [ "$(idle_seconds_of IDLE-NEVER)" = "1800" ]
+
+    run "$PWT_BIN" servers --all --json
+    [[ "$output" == *'"name":"IDLE-MID"'*'"idle_seconds":300'* ]]
+}
+
+@test "a Pwtfile sets the project's own floor and ceiling" {
+    "$PWT_BIN" create IDLE-PROJ HEAD >/dev/null
+    "$PWT_BIN" create IDLE-PROJ2 HEAD >/dev/null
+    record_boot IDLE-PROJ 500
+    record_boot IDLE-PROJ2 100000
+    printf 'IDLE_FLOOR_MINUTES=10\nIDLE_MAX_MINUTES=20\n' >>"$TEST_REPO/Pwtfile"
+    "$PWT_BIN" router config idle_boot_factor 60 >/dev/null
+
+    [ "$(idle_seconds_of IDLE-PROJ)" = "600" ]
+    [ "$(idle_seconds_of IDLE-PROJ2)" = "1200" ]
+}
+
+@test "sleep --idle uses the adaptive window" {
+    "$PWT_BIN" create IDLE-ADAPT HEAD >/dev/null
+    local port now
+    port=$(state_get_port IDLE-ADAPT)
+    "$PWT_BIN" wake IDLE-ADAPT --wait >/dev/null
+    record_boot IDLE-ADAPT 2000 # 2 s x 60 = 120 s
+    "$PWT_BIN" router config idle_minutes 30 >/dev/null
+    "$PWT_BIN" router config idle_boot_factor 60 >/dev/null
+    "$PWT_BIN" router config idle_floor_minutes 1 >/dev/null
+    now=$(date +%s)
+    mkdir -p "$PWT_DIR/router"
+    printf 'test-project\tIDLE-ADAPT\t%s\t0\n' "$((now - 200))" >|"$PWT_DIR/router/activity"
+
+    run "$PWT_BIN" sleep --idle
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"asleep: IDLE-ADAPT"* ]]
+    ! listening "$port"
+}

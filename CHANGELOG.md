@@ -17,6 +17,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the URL to open, and `pwt info` and `pwt servers --json` gain a `url`.
   Off by default: `ports` keeps every URL as it was. The provider list is
   one variable (`URL_PROVIDERS`), so another provider is one entry.
+- Sleep and wake: `pwt sleep <wt>` stops a worktree's whole dev set (its
+  server job's process group: web, watchers, workers), `pwt sleep --idle`
+  sleeps every server the router saw idle past `idle_minutes`, and
+  `pwt wake <wt> --wait` starts one and returns when it listens.
+  `pwt servers --json` rows gain `state` (`awake`, `booting`, `asleep`)
+  and `wake` (the exact command), and the human listing shows the last
+  request and the wake command.
+- `pwt router config sleep_veto '<command>'`: asked before any sleep (the
+  router's idle stop, a cap eviction, `pwt sleep`); a non-zero exit keeps
+  the server awake and its last line is the reason. `--force` skips it.
+- Adaptive idle: `pwt router config idle_boot_factor <k>` sets each
+  worktree's idle window to k × its last good boot time, held between
+  `idle_floor_minutes` (default 2) and `idle_minutes`; a Pwtfile may set
+  `IDLE_FLOOR_MINUTES` and `IDLE_MAX_MINUTES` for its project. The default
+  0 keeps the fixed window. The window travels to the router as a new last
+  column of `pwt router routes --porcelain` and shows as `idle_seconds` in
+  `pwt servers --json`.
+- The router's 503 for a request that found no server carries
+  `X-Pwt-State: booting` or `failed`, and its body names the command that
+  waits for the server (or shows its log).
 - Host labels longer than 63 characters (the DNS limit) keep 56 characters
   plus a stable 6-hex hash, for names mode and router host routing alike.
   The truncation scheme follows Portless (vercel-labs/portless,

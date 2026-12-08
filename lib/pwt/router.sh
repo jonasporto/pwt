@@ -30,8 +30,11 @@ scheme	http	Scheme used in PWT_URL (https behind a TLS proxy)
 public_port		Port shown in PWT_URL (default: router port for http, none for https)
 hold_seconds	30	How long a non-HTML request waits for a waking server
 boot_timeout	120	Seconds a boot may take before it is reported failed
-idle_minutes	30	Stop a routed server after this long without traffic (0 = never)
+idle_minutes	30	Stop a routed server after this long without traffic (0 = never); the ceiling with idle_boot_factor
+idle_boot_factor	0	Adaptive idle: window = this x the last good boot time, within the floor and idle_minutes (0 = fixed idle_minutes)
+idle_floor_minutes	2	Shortest adaptive idle window
 max_servers	0	Machine-wide cap on running pwt servers (0 = no cap)
+sleep_veto		Command asked before a server sleeps; non-zero exit keeps it awake
 expose_logs	true	Show the job log tail on the router failure page'
 
 _router_dir() {
@@ -98,17 +101,18 @@ _router_aliases() {
 	) | awk '/^[[:space:]]*(\*|[A-Za-z0-9][A-Za-z0-9-]*)[[:space:]]*$/ { gsub(/[[:space:]]/, ""); printf "%s%s", sep, $0; sep = " " }'
 }
 
-# Every routable instance: project<TAB>worktree<TAB>port<TAB>aliases
+# Every routable instance: project<TAB>worktree<TAB>port<TAB>aliases<TAB>idle_seconds
 _router_rows() {
-	local pdir project main base aliases meta wt port path
+	local pdir project main base aliases meta wt port path policy
 	for pdir in "$PWT_PROJECTS_DIR"/*/; do
 		[ -f "${pdir}config" ] || continue
 		project=$(basename "$pdir")
 		aliases=$(_router_aliases "$project")
+		policy=$(_router_idle_policy "$project")
 		main=$(get_project_config "$project" "path")
 		base=$(get_project_config "$project" "base_port")
 		if [ -n "$main" ] && [ -d "$main" ]; then
-			printf '%s\t@\t%s\t%s\n' "$project" "${base:-5000}" "$aliases"
+			printf '%s\t@\t%s\t%s\t%s\n' "$project" "${base:-5000}" "$aliases" "$(_router_idle_window "$policy" "$project" @)"
 		fi
 		for meta in "$PWT_DIR/state/$project"/*.meta; do
 			[ -f "$meta" ] || continue
@@ -116,13 +120,72 @@ _router_rows() {
 			port=$(state_get "$meta" "port")
 			path=$(state_get "$meta" "path")
 			[[ "$port" =~ ^[0-9]+$ ]] && [ -d "$path" ] || continue
-			printf '%s\t%s\t%s\t%s\n' "$project" "$wt" "$port" "$aliases"
+			printf '%s\t%s\t%s\t%s\t%s\n' "$project" "$wt" "$port" "$aliases" "$(_router_idle_window "$policy" "$project" "$wt")"
 		done
 	done
 }
 
+# Duration of the last good boot of <project>/<wt>, in ms (empty if none):
+# the current boot record if it finished, else the kept previous one. A
+# failed boot says nothing about how long a good one takes.
+router_last_good_boot_ms() {
+	local file prev line
+	file="$PWT_DIR/state/$1/$2.boot.jsonl"
+	prev="${file%.jsonl}.prev.jsonl"
+	line=$(grep '"step":"boot"' "$file" 2>/dev/null | tail -1)
+	case "$line" in
+	*'"state":"done"'*) ;;
+	*) line=$(grep '"step":"boot","state":"done"' "$prev" 2>/dev/null | tail -1) ;;
+	esac
+	printf '%s' "$line" | sed -n 's/.*"duration_ms":\([0-9][0-9]*\).*/\1/p'
+}
+
+# A project's idle policy, "<ceiling_min> <floor_min> <factor>": the
+# router's settings, with the Pwtfile's IDLE_MAX_MINUTES and
+# IDLE_FLOOR_MINUTES (plain NAME=number lines, like PORT_BASE) winning.
+_router_idle_policy() {
+	local ceiling floor factor pwtfile v
+	ceiling=$(_router_get idle_minutes)
+	floor=$(_router_get idle_floor_minutes)
+	factor=$(_router_get idle_boot_factor)
+	pwtfile=$(_router_project_pwtfile "$1")
+	if [ -n "$pwtfile" ]; then
+		v=$(sed -n 's/^IDLE_MAX_MINUTES=\([0-9.][0-9.]*\)[[:space:]]*$/\1/p' "$pwtfile" | head -1)
+		[ -n "$v" ] && ceiling="$v"
+		v=$(sed -n 's/^IDLE_FLOOR_MINUTES=\([0-9.][0-9.]*\)[[:space:]]*$/\1/p' "$pwtfile" | head -1)
+		[ -n "$v" ] && floor="$v"
+	fi
+	echo "${ceiling:-30} ${floor:-2} ${factor:-0}"
+}
+
+# Idle window of one instance in seconds (0 = never idle-stopped):
+#   factor 0           ceiling
+#   no good boot yet   ceiling
+#   otherwise          factor x boot seconds, held to [floor, ceiling]
+# So a server that is back in two seconds may sleep after a few minutes,
+# and one that takes a minute to boot is kept longer.
+_router_idle_window() {
+	local policy="$1" boot
+	boot=$(router_last_good_boot_ms "$2" "$3")
+	awk -v p="$policy" -v boot="$boot" 'BEGIN {
+		split(p, a, " "); c = a[1] * 60; f = a[2] * 60; k = a[3] + 0
+		if (c <= 0) { print 0; exit }
+		if (f > c) f = c
+		if (k <= 0 || boot == "") { printf "%d\n", c; exit }
+		w = k * boot / 1000
+		if (w < f) w = f
+		if (w > c) w = c
+		printf "%d\n", w
+	}'
+}
+
+# Idle window of <project>/<wt> in seconds (see _router_idle_window)
+router_idle_seconds() {
+	_router_idle_window "$(_router_idle_policy "$1")" "$1" "$2"
+}
+
 # Rows in, routes out:
-#   host<TAB>project<TAB>worktree<TAB>port<TAB>alias<TAB>var<TAB>public_port
+#   host<TAB>project<TAB>worktree<TAB>port<TAB>alias<TAB>var<TAB>public_port<TAB>idle_seconds
 # Names are slugged (lowercase, [a-z0-9-]) because worktree names are
 # directory names and hostnames are not. A slug longer than a DNS label
 # (63) keeps its first 56 characters plus a hash of the whole slug, so two
@@ -176,15 +239,16 @@ _router_render() {
 			t = main ? main_t : wt_t
 			at = main ? main_at : wt_at
 			host = render(t, p, w, "")
-			print host, $1, $2, $3, "", "", pub
+			idle = $5
+			print host, $1, $2, $3, "", "", pub, idle
 			n = split($4, al, " ")
 			for (i = 1; i <= n; i++) {
 				if (al[i] == "") continue
-				if (al[i] == "*") { print "*." host, $1, $2, $3, "*", "", pub; continue }
+				if (al[i] == "*") { print "*." host, $1, $2, $3, "*", "", pub, idle; continue }
 				a = slug(al[i])
 				v = "PWT_HOST_" toupper(a)
 				gsub(/-/, "_", v)
-				print render(at, p, w, a), $1, $2, $3, al[i], v, pub
+				print render(at, p, w, a), $1, $2, $3, al[i], v, pub, idle
 			}
 		}'
 }
@@ -248,7 +312,7 @@ url_provider() {
 # Always defined (empty when not applicable) so `set -u` Pwtfiles are safe.
 # The server itself still binds PWT_PORT: the router forwards to it.
 router_export_env() {
-	local project="$1" wt="$2" port="${3:-}" offset host p w _port alias var pub routes via
+	local project="$1" wt="$2" port="${3:-}" offset host p w _port alias var pub _idle routes via
 	export PWT_PUBLIC_PORT="" PWT_PUBLIC_URL=""
 	export PWT_HOST="" PWT_URL="" PWT_HOSTS="" PWT_DOMAIN=""
 	[ -n "$project" ] && [ -n "$wt" ] || return 0
@@ -269,7 +333,7 @@ router_export_env() {
 	fi
 	PWT_DOMAIN=$(_router_get domain)
 	routes=$(printf '%s\t%s\t0\t%s\n' "$project" "$wt" "$(_router_aliases "$project")" | _router_render)
-	while IFS=$'\037' read -r host p w _port alias var pub; do
+	while IFS=$'\037' read -r host p w _port alias var pub _idle; do
 		[ -n "$host" ] || continue
 		if [ -z "$alias" ]; then
 			PWT_HOST="$host"
@@ -346,6 +410,30 @@ _router_instance_busy() {
 	[ -n "$line" ] && [ "${line##*$'\t'}" = 1 ]
 }
 
+# Does the sleep_veto command keep <project>/<wt> awake? The command runs
+# with PWT_PROJECT, PWT_WORKTREE, PWT_WORKTREE_PATH and PWT_PORT set, and
+# says no with a non-zero exit; the last line it prints is the reason. It
+# is the seam for whatever else on the machine knows a server is in use
+# (a test run, an agent's claim). Returns 0 (vetoed) and prints the reason.
+router_sleep_vetoed() {
+	local project="$1" wt="$2" cmd out rc=0 path port
+	cmd=$(_router_get sleep_veto)
+	[ -n "$cmd" ] || return 1
+	if [ "$wt" = "@" ]; then
+		path=$(get_project_config "$project" path)
+		port=$(get_project_config "$project" base_port)
+	else
+		path=$(state_get "$PWT_DIR/state/$project/$wt.meta" path)
+		port=$(state_get "$PWT_DIR/state/$project/$wt.meta" port)
+	fi
+	out=$(PWT_PROJECT="$project" PWT_WORKTREE="$wt" PWT_WORKTREE_PATH="$path" PWT_PORT="$port" \
+		sh -c "$cmd" </dev/null 2>&1) || rc=$?
+	[ "$rc" -ne 0 ] || return 1
+	out=$(printf '%s\n' "$out" | awk 'NF { l = $0 } END { print l }')
+	echo "${out:-sleep_veto said no (exit $rc)}"
+	return 0
+}
+
 # Stop every server job of one instance. Exit 3 when pwt runs none (a
 # foreground server in someone's terminal is not ours to stop).
 router_stop_instance() {
@@ -376,7 +464,17 @@ router_enforce_cap() {
 		others=$(_router_instances | awk -F'\t' -v p="$project" -v w="$wt" '!($1 == p && $2 == w)')
 		count=$(printf '%s' "$others" | grep -c . || true)
 		[ "$count" -lt "$cap" ] && return 0
-		victim=$(printf '%s\n' "$others" | awk -F'\t' '$4 == "0"' | sort -t$'\t' -k3,3n | head -1)
+		# Least recently used first; one the sleep_veto keeps awake is skipped
+		victim=""
+		local cand cp cw
+		while IFS= read -r cand; do
+			[ -n "$cand" ] || continue
+			cp=$(printf '%s' "$cand" | cut -f1)
+			cw=$(printf '%s' "$cand" | cut -f2)
+			router_sleep_vetoed "$cp" "$cw" >/dev/null && continue
+			victim="$cand"
+			break
+		done <<<"$(printf '%s\n' "$others" | awk -F'\t' '$4 == "0"' | sort -t$'\t' -k3,3n)"
 		if [ -z "$victim" ] || [ "$victim" = "$last_victim" ]; then
 			pwt_error "Error: server cap reached ($count of $cap running, none idle)"
 			echo "  Running: $(printf '%s\n' "$others" | awk -F'\t' '{ printf "%s%s/%s", s, $1, $2; s = ", " }')" >&2
@@ -497,9 +595,9 @@ _router_set_option() {
 			return "$EXIT_USAGE"
 		fi
 		;;
-	idle_minutes)
+	idle_minutes | idle_floor_minutes | idle_boot_factor)
 		if ! [[ "$value" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-			pwt_error "Error: idle_minutes takes a number of minutes (got '$value')"
+			pwt_error "Error: $key takes a number (got '$value')"
 			return "$EXIT_USAGE"
 		fi
 		;;
@@ -540,8 +638,8 @@ _router_routes() {
 		[ -n "$routes" ] && printf '%s\n' "$routes"
 		;;
 	json)
-		local host p w port alias var pub rows=""
-		while IFS=$'\037' read -r host p w port alias var pub; do
+		local host p w port alias var pub _idle rows=""
+		while IFS=$'\037' read -r host p w port alias var pub _idle; do
 			[ -n "$host" ] || continue
 			[ -z "$alias" ] || [ "$hosts" = true ] || continue
 			rows="${rows:+$rows,}$(printf '{"project":%s,"worktree":%s,"port":%s,"public_port":%s,"public_url":%s,"host":%s,"alias":%s}' \
@@ -561,7 +659,7 @@ _router_routes() {
 		else
 			printf '%-8s %-20s %-28s %s\n' "PUBLIC" "PROJECT" "WORKTREE" "PORT"
 		fi
-		printf '%s\n' "$routes" | tr '\t' '\037' | while IFS=$'\037' read -r host p w port alias var pub; do
+		printf '%s\n' "$routes" | tr '\t' '\037' | while IFS=$'\037' read -r host p w port alias var pub _idle; do
 			if [ "$hosts" = true ]; then
 				printf '%-8s %-20s %-28s %-6s %s\n' "${pub:--}" "$p" "$w" "$port" "$host"
 			elif [ -z "$alias" ]; then

@@ -217,6 +217,14 @@ pwt servers --json               # public_port, last_request_epoch, in_flight, b
 pwt servers stop TICKET-123      # stop its background server
 ```
 
+- `pwt servers --json` says each worktree's `state` (`awake`, `booting`,
+  `asleep`) and gives the `wake` command. To use one: `pwt wake <wt> --wait`
+  (returns when it listens), never a sleep-and-poll loop.
+- A 503 with `X-Pwt-State: booting` is a server starting, not a bug: retry
+  after `Retry-After`, or run the command in the body.
+- `pwt sleep <wt>` exits 4 with a reason when the worktree is busy or the
+  machine's `sleep_veto` keeps it awake. Report the reason; use `--force`
+  only on a server you started.
 - Hit `$PWT_PORT` directly for tests you drive: the router does not idle-stop
   a server that got no traffic through it.
 - `pwt server --bg` exits 4 with "server cap reached" when `max_servers` is

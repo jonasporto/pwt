@@ -212,6 +212,13 @@ pwt server feat-x --names         # or for one run only (info, servers and
   take one label before `.localhost` (`config.hosts << ".myapp.localhost"`),
   Vite needs `server.allowedHosts`. Pass `$PWT_URL` to the app wherever it
   builds absolute links (mailers, OAuth redirect origins).
+- Vite answers "Blocked request. This host is not allowed" for a name it
+  was not told about. Allow the whole zone in `vite.config`
+  (`server: { allowedHosts: [".localhost"] }`), or, without touching the
+  config, export `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=.localhost` in the
+  Pwtfile's `server()` before starting Vite: Vite 6 and later append that
+  one value to `allowedHosts` (it has no effect when `allowedHosts` is
+  `true`). A leading dot allows every subdomain.
 - An open port is not a working page when the app refuses the host: a
   `READY_PATH=/up` line in the Pwtfile makes ready mean that page answering
   with the worktree's host. A 4xx fails the boot with the status and the

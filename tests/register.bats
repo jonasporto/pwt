@@ -127,11 +127,13 @@ http.get({ host: "127.0.0.1", port: Number(process.argv[1]), path: "/", headers:
 @test "register --idle-from start: a name started but never requested sleeps after the idle window" {
     "$PWT_BIN" router register chg-11.myapp --port auto --start "$START_CMD" --cwd "$TEST_APP" --idle-from start >/dev/null
     local port=$((TEST_BASE_PORT + 100))
-    "$PWT_BIN" router config idle_minutes 0.02 >/dev/null # ~1.2 s
     "$PWT_BIN" router up >/dev/null
 
     "$PWT_BIN" router wake chg-11.myapp --wait >/dev/null
     listening "$port"
+    # Shortened once it runs (a slow cold start outlasts 1.2 s); its idle
+    # clock still began at the start
+    "$PWT_BIN" router config idle_minutes 0.02 >/dev/null # ~1.2 s
     wait_for "! listening $port" 15
 }
 

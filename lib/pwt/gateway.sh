@@ -806,10 +806,11 @@ cmd_servers() {
 			if [ "$show_all" = true ] || [ "$listening" = true ] || [ -n "$job" ] || [ -n "$marker" ]; then
 				router_export_env "$CURRENT_PROJECT" "$name" "$port"
 				activity=$(router_activity "$CURRENT_PROJECT" "$name")
-				row=$(printf '{"name":%s,"path":%s,"port":%s,"branch":%s,"listening":%s,"job":%s,"marker":%s,"public_port":%s,"public_url":%s,"last_request_epoch":%s,"in_flight":%s,"boot":%s}' \
+				row=$(printf '{"name":%s,"path":%s,"port":%s,"url":%s,"branch":%s,"listening":%s,"job":%s,"marker":%s,"public_port":%s,"public_url":%s,"last_request_epoch":%s,"in_flight":%s,"boot":%s}' \
 					"$(json_str "$name")" \
 					"$(json_str "$path")" \
 					"$(json_num_or_null "$port")" \
+					"$(json_str_or_null "${PWT_URL:-${port:+http://localhost:$port}}")" \
 					"$(json_str "$branch")" \
 					"$listening" \
 					"$(json_str_or_null "$job")" \

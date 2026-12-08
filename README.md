@@ -186,6 +186,37 @@ where Flask, Rails and most base-port conventions start.
 `$PWT_PORT` carries the number into `Pwtfile` hooks, so servers and generated
 config never hard-code it.
 
+### Names: one cookie jar per worktree
+
+Browsers keep cookies per host, not per port (RFC 6265 §8.5), so
+`localhost:5001` and `localhost:5002` share one session: signing in as
+another user in one worktree signs every other worktree in as that user.
+Names mode gives each worktree its own loopback host, on the same port,
+with no proxy and nothing to install:
+
+```bash
+pwt config url_provider names     # the project's default (ports is the default)
+pwt server feat-x --names         # or for one run only
+# Open http://feat-x.myapp.localhost:5012
+```
+
+- `*.localhost` resolves to loopback in browsers and on macOS and Linux
+  (RFC 6761 §6.3); the server keeps binding `$PWT_PORT`.
+- `$PWT_HOST` and `$PWT_URL` carry the name into `Pwtfile` hooks; `pwt info`
+  and `pwt servers --json` show the `url`. The main app (`@`) is
+  `myapp.localhost`. Names are slugged (lowercase, `[a-z0-9-]`); a label
+  longer than 63 characters keeps 56 plus a stable hash.
+- The app must accept the host. Two labels (`feat-x.myapp.localhost`) are
+  more than many frameworks allow by default: Rails' development hosts
+  take one label before `.localhost` (`config.hosts << ".myapp.localhost"`),
+  Vite needs `server.allowedHosts`. Pass `$PWT_URL` to the app wherever it
+  builds absolute links (mailers, OAuth redirect origins).
+- Only host-only cookies are isolated: a cookie set with
+  `Domain=myapp.localhost` still reaches every worktree.
+- The names follow the router's `template` and `domain`
+  (`pwt router config`). With router host routing on, `$PWT_URL` goes
+  through the router instead (see [Router](#router-wake-on-request-stop-when-idle)).
+
 ---
 
 ## Multi-Project
@@ -331,7 +362,8 @@ when they do not apply), so `set -u` Pwtfiles are safe:
 | `$PWT_BOOT_FILE` | The progress file of the server boot in progress |
 | `$PWT_CHANGED_FILES` | In `repoint()`: changed paths, one per line |
 | `$PWT_PREVIOUS_COMMIT` | In `repoint()`: the commit the worktree was on |
-| `$PWT_HOST`, `$PWT_URL`, `$PWT_HOSTS`, `$PWT_DOMAIN`, `$PWT_HOST_<ALIAS>` | Router host names; filled only with `pwt router config host_routing true` |
+| `$PWT_HOST`, `$PWT_URL`, `$PWT_HOSTS`, `$PWT_DOMAIN`, `$PWT_HOST_<ALIAS>` | Host names; filled with `pwt router config host_routing true` (`$PWT_URL` through the router) or in [names mode](#names-one-cookie-jar-per-worktree) (`$PWT_URL` on the worktree's own port) |
+| `$PWT_URL_PROVIDER` | `names` for one run (`pwt server --names`), else empty |
 
 Run `pwt help pwtfile` for full syntax.
 

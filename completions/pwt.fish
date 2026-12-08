@@ -156,7 +156,7 @@ complete -c pwt -n '__pwt_using_command project' -a 'list init show set path ali
 complete -c pwt -n '__pwt_using_command plugin' -a 'list install remove create path help' -d 'Action'
 
 # Config keys
-complete -c pwt -n '__pwt_using_command config' -a 'main_app worktrees_dir branch_prefix base_port gateway_port gateway_host' -d 'Config key'
+complete -c pwt -n '__pwt_using_command config' -a 'main_app worktrees_dir branch_prefix base_port gateway_port gateway_host url_provider' -d 'Config key'
 
 # Jobs subcommands
 complete -c pwt -n '__pwt_using_command jobs' -a 'list logs wait stop clean help' -d 'Action'

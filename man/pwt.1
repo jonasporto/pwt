@@ -183,8 +183,11 @@ Go to previous worktree
 
 .SS Development
 .TP
-.B server\fR|\fBs \fR[\fINAME\fR] [\fB\-\-bg\fR [\fB\-\-progress json\fR]]
-Start development server for worktree (runs Pwtfile server command). Every
+.B server\fR|\fBs \fR[\fINAME\fR] [\fB\-\-bg\fR [\fB\-\-progress json\fR]] [\fB\-\-names\fR]
+Start development server for worktree (runs Pwtfile server command).
+\fB\-\-names\fR serves this run at \fIworktree\fB.\fIproject\fB.localhost:\fIport\fR
+(\fB$PWT_URL\fR), one cookie jar per worktree; \fBpwt config url_provider
+names\fR makes it the project's default. Every
 boot is recorded as JSON lines in \fI~/.pwt/state/PROJECT/NAME.boot.jsonl\fR
 (steps \fBboot\fR, \fBspawn\fR, \fBenvironment\fR, \fBlisten\fR, and any
 \fBpwt_step\fR), and the last successful boot is kept as
@@ -568,14 +571,19 @@ Progress file of the server boot in progress (empty otherwise)
 In \fBrepoint()\fR: the changed paths and the commit the worktree was on
 .TP
 .B $PWT_HOST\fR, \fB$PWT_URL\fR, \fB$PWT_HOSTS\fR, \fB$PWT_DOMAIN\fR, \fB$PWT_HOST_\fIALIAS
-Router host names; filled only with \fBrouter.host_routing\fR true
+Host names; filled with \fBrouter.host_routing\fR true (\fB$PWT_URL\fR
+through the router) or \fBurl_provider\fR names (\fB$PWT_URL\fR straight on
+the worktree's own port)
+.TP
+.B $PWT_URL_PROVIDER
+\fBnames\fR when set for one command (\fBpwt server \-\-names\fR), else empty
 
 .SH CONFIGURATION
 Configuration is stored in \fB~/.pwt/\fR:
 
 .TP
 .B ~/.pwt/projects/\fINAME\fR/config.json
-Project configuration (path, worktrees_dir, branch_prefix, base_port, gateway_port, gateway_host)
+Project configuration (path, worktrees_dir, branch_prefix, base_port, gateway_port, gateway_host, url_provider)
 .TP
 .B ~/.pwt/projects/\fINAME\fR/metadata.json
 Worktree metadata (ports, branches, descriptions)

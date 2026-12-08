@@ -192,6 +192,19 @@ output goes to stderr. The same lines stay in
 `~/.pwt/state/<project>/<wt>.boot.jsonl`. A `spawn` line's `detail` names the
 job id and its log; on exit 1, read that log.
 
+## Signed-in browsers: use the worktree's URL
+
+Cookies ignore the port, so `localhost:<port>` of two worktrees share one
+session: signing in as another user in one worktree changes the user of the
+others. When the project uses names (`pwt config url_provider` says `names`,
+or start with `pwt server <wt> --names`), open the URL pwt gives, never
+`localhost:<port>`:
+
+```bash
+pwt info TICKET-123 --json       # "url": "http://ticket-123.myapp.localhost:5012"
+pwt servers --json               # "url" per worktree
+```
+
 ## Servers that sleep: the router
 
 When the user runs `pwt router`, every worktree has a stable public port

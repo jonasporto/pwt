@@ -52,6 +52,8 @@ cmd_config() {
 		echo "  base_port      - Base port for allocation (default: 5000)"
 		echo "  gateway_port   - Stable gateway proxy port"
 		echo "  gateway_host   - Public gateway URL host"
+		echo "  url_provider   - Browser URL of a worktree: ports (default, localhost:<port>)"
+		echo "                   or names (<worktree>.<project>.localhost:<port>, one cookie jar each)"
 		echo "  workspace_link - Stable symlink kept pointing at the current worktree (for editors)"
 		echo ""
 		echo "Options:"
@@ -75,6 +77,9 @@ cmd_config() {
 		local gateway_host
 		gateway_host=$(get_project_config "$CURRENT_PROJECT" "gateway_host" || true)
 		echo "  gateway_host:  ${gateway_host:-localhost}"
+		local url_provider
+		url_provider=$(get_project_config "$CURRENT_PROJECT" "url_provider" || true)
+		echo "  url_provider:  ${url_provider:-ports}"
 		echo ""
 		if [ -s "$config_file" ]; then
 			echo "Saved overrides ($config_file):"
@@ -83,12 +88,14 @@ cmd_config() {
 			echo "No saved overrides (using auto-detected values)."
 		fi
 		;;
-	main_app | worktrees_dir | branch_prefix | base_port | gateway_port | gateway_host | workspace_link)
+	main_app | worktrees_dir | branch_prefix | base_port | gateway_port | gateway_host | url_provider | workspace_link)
 		if [ -z "$value" ]; then
 			# Show current value
 			local current=$(state_get "$config_file" "$key")
 			if [ "$key" = "gateway_host" ]; then
 				echo "${current:-"localhost"}"
+			elif [ "$key" = "url_provider" ]; then
+				echo "${current:-ports}"
 			else
 				echo "${current:-"(not set)"}"
 			fi
@@ -98,6 +105,16 @@ cmd_config() {
 					pwt_error "Error: gateway_host must be a hostname or IP without protocol, port, or path"
 					return $EXIT_USAGE
 				fi
+			fi
+			if [ "$key" = "url_provider" ]; then
+				load_module router
+				case " $URL_PROVIDERS " in
+				*" $value "*) ;;
+				*)
+					pwt_error "Error: url_provider must be one of: $URL_PROVIDERS (got '$value')"
+					return $EXIT_USAGE
+					;;
+				esac
 			fi
 			# Set value (atomic tmp + mv inside state_set)
 			state_set "$config_file" "$key" "$value" && invalidate_project_index
@@ -114,6 +131,8 @@ cmd_config() {
 		echo "  base_port      - Base port for allocation"
 		echo "  gateway_port   - Stable gateway proxy port"
 		echo "  gateway_host   - Public gateway URL host"
+		echo "  url_provider   - Browser URL of a worktree: ports (default, localhost:<port>)"
+		echo "                   or names (<worktree>.<project>.localhost:<port>, one cookie jar each)"
 		echo "  workspace_link - Stable symlink kept pointing at the current worktree (for editors)"
 		exit 1
 		;;

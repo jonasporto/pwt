@@ -120,7 +120,7 @@ _pwt() {
 		fi
 		;;
 	config)
-		local keys="main_app worktrees_dir branch_prefix base_port gateway_port gateway_host"
+		local keys="main_app worktrees_dir branch_prefix base_port gateway_port gateway_host url_provider"
 		COMPREPLY=($(compgen -W "$keys" -- "$cur"))
 		;;
 	jobs)
@@ -151,7 +151,7 @@ _pwt() {
 		elif [[ "$prev" == "--progress" ]]; then
 			COMPREPLY=($(compgen -W "json" -- "$cur"))
 		else
-			COMPREPLY=($(compgen -W "--bg --progress --count --no-input" -- "$cur"))
+			COMPREPLY=($(compgen -W "--bg --progress --count --no-input --names" -- "$cur"))
 		fi
 		;;
 	servers)

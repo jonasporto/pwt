@@ -188,6 +188,7 @@ _pwt_config_keys() {
         'base_port:Base port for allocation'
         'gateway_port:Stable gateway proxy port'
         'gateway_host:Gateway public URL host'
+        'url_provider:Browser URL of a worktree (ports or names)'
     )
     _describe 'key' keys
 }

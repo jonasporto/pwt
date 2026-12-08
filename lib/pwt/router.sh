@@ -124,20 +124,29 @@ _router_rows() {
 # Rows in, routes out:
 #   host<TAB>project<TAB>worktree<TAB>port<TAB>alias<TAB>var<TAB>public_port
 # Names are slugged (lowercase, [a-z0-9-]) because worktree names are
-# directory names and hostnames are not. "*" yields a "*.<host>" route.
+# directory names and hostnames are not. A slug longer than a DNS label
+# (63) keeps its first 56 characters plus a hash of the whole slug, so two
+# long names that share a prefix still get two hosts, the same ones every
+# time. "*" yields a "*.<host>" route. Names mode (url_provider=names)
+# uses these same hosts, so the router and names never disagree.
 _router_render() {
 	awk -F'\t' -v OFS='\t' \
 		-v domain="$(_router_get domain)" \
 		-v wt_t="$(_router_get template)" -v wt_at="$(_router_get alias_template)" \
 		-v main_t="$(_router_get main_template)" -v main_at="$(_router_get main_alias_template)" \
 		-v offset="$(_router_get port_offset)" '
-		function slug(s) {
+		function slug(s,    h, i) {
 			s = tolower(s)
 			gsub(/[^a-z0-9-]/, "-", s)
 			gsub(/-+/, "-", s)
 			sub(/^-/, "", s)
 			sub(/-$/, "", s)
-			return s
+			if (length(s) <= 63) return s
+			h = 0
+			for (i = 1; i <= length(s); i++) h = (h * 31 + ord[substr(s, i, 1)]) % 16777216
+			s = substr(s, 1, 56)
+			sub(/-+$/, "", s)
+			return s "-" sprintf("%06x", h)
 		}
 		function repl(t, k, v,    i, out) {
 			out = ""
@@ -155,7 +164,10 @@ _router_render() {
 			if (d != "") t = t "." d
 			return t
 		}
-		BEGIN { d = tolower(domain) }
+		BEGIN {
+			d = tolower(domain)
+			for (i = 1; i < 128; i++) ord[sprintf("%c", i)] = i
+		}
 		NF >= 3 {
 			pub = $3 + offset
 			if ($3 + 0 <= 0 || pub > 65535) pub = ""
@@ -191,19 +203,52 @@ _router_url() {
 	printf '%s://%s%s\n' "$scheme" "$host" "${port:+:$port}"
 }
 
+# How a project's worktrees are named in a browser. The one list of
+# providers; `pwt config url_provider` validates against it.
+#   ports  http://localhost:<port> (default). Cookies ignore the port, so
+#          every worktree shares one session: signing in on one signs the
+#          others in as that account.
+#   names  http://<worktree>.<project>.localhost:<port>, straight to the
+#          server on its own port (no proxy). One cookie jar per worktree.
+# A new provider (a TLS proxy, say) is one more entry here and one more
+# branch in router_export_env.
+URL_PROVIDERS="ports names"
+
+# Effective provider of a project: PWT_URL_PROVIDER (one command, e.g.
+# `pwt server --names`), else the project's url_provider, else ports. An
+# unknown value falls back to ports and says so on stderr: a hand-edited
+# config must not silently look like it worked.
+url_provider() {
+	local project="$1" value source="PWT_URL_PROVIDER"
+	value="${PWT_URL_PROVIDER:-}"
+	if [ -z "$value" ]; then
+		value=$(get_project_config "$project" url_provider 2>/dev/null || true)
+		source="url_provider"
+	fi
+	[ -n "$value" ] || value=ports
+	case " $URL_PROVIDERS " in
+	*" $value "*) echo "$value" ;;
+	*)
+		echo "pwt: $source '$value' is not one of: $URL_PROVIDERS; using ports (fix: pwt config url_provider ports|names)" >&2
+		echo ports
+		;;
+	esac
+}
+
 # Export what the router makes of one instance, for its Pwtfile:
 #   PWT_PUBLIC_PORT   the stable port the router serves this worktree on
 #   PWT_PUBLIC_URL    http://localhost:<PWT_PUBLIC_PORT>
-# and, with router.host_routing on:
+# and, with router.host_routing on or url_provider=names:
 #   PWT_HOST          the instance's own host (the base for "*" tenants)
-#   PWT_URL           browser URL of PWT_HOST through the router
+#   PWT_URL           browser URL of PWT_HOST: through the router with host
+#                     routing, else straight on the instance's own port
 #   PWT_HOST_<ALIAS>  one per hosts() alias (api -> PWT_HOST_API)
 #   PWT_HOSTS         every host above, space-separated (allowed hosts)
 #   PWT_DOMAIN        the router's base domain
 # Always defined (empty when not applicable) so `set -u` Pwtfiles are safe.
 # The server itself still binds PWT_PORT: the router forwards to it.
 router_export_env() {
-	local project="$1" wt="$2" port="${3:-}" offset host p w _port alias var pub routes
+	local project="$1" wt="$2" port="${3:-}" offset host p w _port alias var pub routes via
 	export PWT_PUBLIC_PORT="" PWT_PUBLIC_URL=""
 	export PWT_HOST="" PWT_URL="" PWT_HOSTS="" PWT_DOMAIN=""
 	[ -n "$project" ] && [ -n "$wt" ] || return 0
@@ -215,14 +260,24 @@ router_export_env() {
 			PWT_PUBLIC_URL="http://localhost:$PWT_PUBLIC_PORT"
 		fi
 	fi
-	[ "$(_router_get host_routing)" = true ] || return 0
+	if [ "$(_router_get host_routing)" = true ]; then
+		via=router
+	elif [ "$(url_provider "$project")" = names ]; then
+		via=names
+	else
+		return 0
+	fi
 	PWT_DOMAIN=$(_router_get domain)
 	routes=$(printf '%s\t%s\t0\t%s\n' "$project" "$wt" "$(_router_aliases "$project")" | _router_render)
 	while IFS=$'\037' read -r host p w _port alias var pub; do
 		[ -n "$host" ] || continue
 		if [ -z "$alias" ]; then
 			PWT_HOST="$host"
-			PWT_URL=$(_router_url "$host")
+			if [ "$via" = router ]; then
+				PWT_URL=$(_router_url "$host")
+			elif [[ "$port" =~ ^[0-9]+$ ]]; then
+				PWT_URL="http://$host:$port"
+			fi
 		elif [ -n "$var" ]; then
 			export "$var=$host"
 		fi

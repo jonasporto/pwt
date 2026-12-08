@@ -3983,6 +3983,9 @@ run_pwtfile() {
     export PWT_BOOT_FILE="${PWT_BOOT_FILE:-}"
     export PWT_CHANGED_FILES="${PWT_CHANGED_FILES:-}"
     export PWT_PREVIOUS_COMMIT="${PWT_PREVIOUS_COMMIT:-}"
+    # Set only for one command (pwt server --names); the project setting
+    # is read by router_export_env, not copied here
+    export PWT_URL_PROVIDER="${PWT_URL_PROVIDER:-}"
     export MAIN_APP="${MAIN_APP:-}"
     # The router's view of this worktree (PWT_PUBLIC_PORT/URL, and the host
     # names when host routing is on): always defined, empty when unknown
@@ -4459,6 +4462,9 @@ cmd_server() {
                 echo "                  and exit when the server listens (0), fails (1)"
                 echo "                  or times out (5); human output goes to stderr"
                 echo "  --no-input      Close stdin and set PWT_AGENT=1"
+                echo "  --names         Serve this run at <worktree>.<project>.localhost:<port>"
+                echo "                  (\$PWT_URL), one cookie jar per worktree"
+                echo "                  (project default: pwt config url_provider names)"
                 echo "  -h, --help      Show this help"
                 echo ""
                 echo "Detection order:"
@@ -4476,6 +4482,12 @@ cmd_server() {
                 ;;
             --no-input)
                 PWT_NO_INPUT=true
+                shift
+                ;;
+            --names)
+                # Names mode for this run only (pwt config url_provider
+                # names makes it the project's default)
+                export PWT_URL_PROVIDER=names
                 shift
                 ;;
             --progress | --progress=*)
@@ -4712,6 +4724,11 @@ cmd_server() {
     done
     if [ "$_pwtfile_uses_port" = true ]; then
         echo -e "${BLUE}Starting server on port $port...${NC}"
+        # A named URL is where the browser should go: same server, but its
+        # own cookie jar. Plain ports need no line (the port says it all).
+        load_module router
+        router_export_env "$CURRENT_PROJECT" "$worktree_name" "$port"
+        [ -n "$PWT_URL" ] && echo -e "${BLUE}Open $PWT_URL${NC}"
     else
         echo -e "${BLUE}Starting server (allocated port $port; this Pwtfile's server() picks its own)...${NC}"
     fi
@@ -5598,6 +5615,15 @@ cmd_info() {
     local desc=$(get_metadata "$name" "description")
     local created=$(get_metadata "$name" "created_at")
 
+    # Browser URL: the worktree's name when url_provider=names (or through
+    # the router with host routing), else localhost and its port
+    local url=""
+    if [[ "$port" =~ ^[0-9]+$ ]]; then
+        load_module router
+        router_export_env "$CURRENT_PROJECT" "$name" "$port"
+        url="${PWT_URL:-http://localhost:$port}"
+    fi
+
     # Server status (check port, not pidfile)
     local server_state="stopped"
     local server_pid=""
@@ -5665,6 +5691,7 @@ cmd_info() {
         echo "  \"commit\": $(json_str "$commit"),"
         echo "  \"commit_message\": $(json_str "$commit_msg"),"
         echo "  \"port\": $(json_num_or_null "$port"),"
+        echo "  \"url\": $(json_str_or_null "$url"),"
         echo "  \"server\": $(json_str "$server_state"),"
         echo "  \"server_pid\": $(json_num_or_null "$server_pid"),"
         echo "  \"jobs\": $_jobs_json,"
@@ -5688,6 +5715,7 @@ cmd_info() {
     echo -e "  ${BLUE}Commit:${NC}    $commit - $commit_msg"
     echo ""
     echo -e "  ${BLUE}Port:${NC}      $port"
+    [ -n "$url" ] && echo -e "  ${BLUE}URL:${NC}       $url"
     echo -e "  ${BLUE}Server:${NC}    $server_status"
     [ -n "$running_jobs" ] && echo -e "  ${BLUE}Jobs:${NC}      $running_jobs"
     echo -e "  ${BLUE}Directory:${NC} $worktree_dir"
@@ -8900,7 +8928,9 @@ Environment Variables (available in Pwtfile):
   $PWT_CHANGED_FILES     In repoint(): changed paths, one per line
   $PWT_PREVIOUS_COMMIT   In repoint(): the commit the worktree was on
   $PWT_HOST $PWT_URL $PWT_HOSTS $PWT_DOMAIN $PWT_HOST_<ALIAS>
-                         Router host names (empty unless host_routing is on)
+                         Host names (empty unless router host_routing is on
+                         or url_provider is names: pwt config url_provider names)
+  $PWT_URL_PROVIDER      "names" for one run (pwt server --names), else empty
   $MAIN_APP              Path to main app (useful for copying files)
 
 Helper Functions:
@@ -8929,7 +8959,7 @@ Example:
       ./scripts/setup
   }
   server() { exec env PORT="$PWT_PORT" ./scripts/dev; }
-  browse() { open "http://localhost:$PWT_PORT"; }
+  browse() { open "${PWT_URL:-http://localhost:$PWT_PORT}"; }
 
 
 GLOBAL PWTFILE

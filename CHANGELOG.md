@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Names mode: `pwt config url_provider names` (or `pwt server --names` for
+  one run) serves each worktree at `http://<worktree>.<project>.localhost:<port>`,
+  straight on its own port, with no proxy. Browsers keep cookies per host,
+  not per port, so with plain ports signing in on one worktree signed every
+  other worktree in as that user; a name per worktree gives each its own
+  cookie jar. `$PWT_HOST`/`$PWT_URL` reach the Pwtfile, `pwt server` prints
+  the URL to open, and `pwt info` and `pwt servers --json` gain a `url`.
+  Off by default: `ports` keeps every URL as it was. The provider list is
+  one variable (`URL_PROVIDERS`), so another provider is one entry.
+- Host labels longer than 63 characters (the DNS limit) keep 56 characters
+  plus a stable 6-hex hash, for names mode and router host routing alike.
+  The truncation scheme follows Portless (vercel-labs/portless,
+  Apache-2.0); no code was copied.
+
 ## [0.2.18] - 2026-10-30
 
 ### Fixed

@@ -393,3 +393,34 @@ PWTEOF
     git -C "$TEST_REPO" apply --check "$patch"
     [ -n "$(git -C "$TEST_REPO" for-each-ref refs/pwt/trash/clc/)" ]
 }
+
+@test "a file already changed and changed again by teardown stops the removal" {
+    "$PWT_BIN" create again "$BASE_BRANCH" --no-use >/dev/null 2>&1
+    echo "one" >>"$(wt again)/file.txt"
+    cat >"$TEST_REPO/Pwtfile" <<'PWTEOF'
+teardown() {
+    echo "LATER" >>"$PWT_WORKTREE_PATH/file.txt"
+}
+PWTEOF
+
+    run "$PWT_BIN" remove again -y
+    [ "$status" -ne 0 ]
+    grep -q LATER "$(wt again)/file.txt"
+    [[ "$output" == *"changed after its backup"* ]]
+}
+
+@test "a new file made by teardown stops the removal when status hides new files" {
+    git config --global status.showUntrackedFiles no
+    "$PWT_BIN" create hidden-new "$BASE_BRANCH" --no-use >/dev/null 2>&1
+    cat >"$TEST_REPO/Pwtfile" <<'PWTEOF'
+teardown() {
+    echo "LATER" >"$PWT_WORKTREE_PATH/late.txt"
+}
+PWTEOF
+
+    run "$PWT_BIN" remove hidden-new -y
+    [ "$status" -ne 0 ]
+    [ -f "$(wt hidden-new)/late.txt" ]
+    [[ "$output" == *"changed after its backup"* ]]
+    [[ "$output" == *"late.txt"* ]]
+}

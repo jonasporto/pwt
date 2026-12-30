@@ -1301,6 +1301,40 @@ _remove_name_ignored() {
 	echo -e "${YELLOW}Ignored by git, not kept ($count):${NC} $(printf '%s\n' "$ignored" | head -8 | tr '\n' ' ')$([ "$count" -gt 8 ] && echo "…")"
 }
 
+# What the folder holds, by content: the tree of a fresh snapshot of the
+# tracked files, and a hash per new file (links by target). Two of these
+# are equal only when nothing was written in between: a list of changed
+# file names misses a file changed again, and a status that hides new files
+# (status.showUntrackedFiles=no) misses a new one. Returns 1 when git
+# cannot answer.
+_remove_fingerprint() {
+	local dir="$1" snapshot tree file
+	snapshot=$(_remove_ask "$dir" stash create) || return 1
+	if [ -n "$snapshot" ]; then
+		tree=$(_remove_ask "$dir" rev-parse "$snapshot^{tree}") || return 1
+	elif git -C "$dir" rev-parse -q --verify 'HEAD^{tree}' >/dev/null 2>&1; then
+		tree=$(_remove_ask "$dir" rev-parse 'HEAD^{tree}') || return 1
+	else
+		tree=$(_remove_ask "$dir" write-tree) || return 1
+	fi
+	printf 'tree %s\n' "$tree"
+	local listing
+	listing=$(mktemp "${TMPDIR:-/tmp}/pwt-print.XXXXXX")
+	if ! git -C "$dir" ls-files -z --others --exclude-standard >"$listing" 2>/dev/null; then
+		rm -f "$listing"
+		echo "git cannot list the new files" >&2
+		return 1
+	fi
+	while IFS= read -r -d '' file; do
+		if [ -L "$dir/$file" ]; then
+			printf 'link %s %s\n' "$(readlink "$dir/$file")" "$file"
+		elif [ -f "$dir/$file" ]; then
+			printf 'new %s %s\n' "$(git -C "$dir" hash-object --no-filters -- "$file" 2>/dev/null || echo unreadable)" "$file"
+		fi
+	done <"$listing"
+	rm -f "$listing"
+}
+
 # The patch is written the same way whatever the person's git config says
 # (diff.noprefix, color.ui=always, an external diff or a textconv driver
 # would each make one `git apply` cannot read).
@@ -1610,7 +1644,7 @@ cmd_remove() {
 	if [ -d "$worktree_dir" ]; then
 		# A status git cannot give is not "clean" (a broken index once read
 		# as nothing to keep): refuse, with git's words.
-		if ! porcelain_status=$(git -C "$worktree_dir" status --porcelain 2>&1); then
+		if ! porcelain_status=$(git -C "$worktree_dir" status --porcelain --untracked-files=all 2>&1); then
 			pwt_error "⛔ git cannot read the state of $name: nothing was run or removed."
 			printf '%s\n' "$porcelain_status" | head -3 | sed 's/^/    /' >&2
 			exit 1
@@ -1653,6 +1687,13 @@ cmd_remove() {
 	# stops servers, and neither can be undone if the backup then fails.
 	if [ "$has_changes" = true ] && [ -d "$worktree_dir" ]; then
 		_remove_backup "$name" "$worktree_dir" "$workspace_mode" || exit 1
+	fi
+	# What the backup saw, by content, for the second look below.
+	local print_before=""
+	if [ -d "$worktree_dir" ] && ! print_before=$(_remove_fingerprint "$worktree_dir" 2>&1); then
+		pwt_error "⛔ git cannot read the content of $name: nothing was run or removed."
+		printf '%s\n' "$print_before" | head -3 | sed 's/^/    /' >&2
+		exit 1
 	fi
 
 	local kill_target
@@ -1752,15 +1793,17 @@ cmd_remove() {
 	# since the backup, and nothing would keep it.
 	if [ -d "$worktree_dir" ]; then
 		_remove_look "$name" "$worktree_dir" "$workspace_mode" "$discard" "nothing was removed" || exit 1
-		local porcelain_after
-		if ! porcelain_after=$(git -C "$worktree_dir" status --porcelain 2>&1); then
-			pwt_error "⛔ git cannot read the state of $name after teardown: nothing was removed."
-			printf '%s\n' "$porcelain_after" | head -3 | sed 's/^/    /' >&2
+		local print_after
+		if ! print_after=$(_remove_fingerprint "$worktree_dir" 2>&1); then
+			pwt_error "⛔ git cannot read the content of $name after teardown: nothing was removed."
+			printf '%s\n' "$print_after" | head -3 | sed 's/^/    /' >&2
 			exit 1
 		fi
-		if [ "$porcelain_after" != "$porcelain_status" ]; then
+		if [ "$print_after" != "$print_before" ]; then
 			pwt_error "⛔ $name changed after its backup (teardown, the pre-remove hook or a kill delegation): nothing was removed."
-			printf '%s\n' "$porcelain_after" | head -10 | sed 's/^/    /' >&2
+			diff <(printf '%s\n' "$print_before") <(printf '%s\n' "$print_after") | grep '^[<>] new\|^[<>] link' |
+				sed 's/^> [a-z]* [^ ]* /    now: /; s/^< [a-z]* [^ ]* /    was: /' | head -10 >&2
+			git -C "$worktree_dir" status --short --untracked-files=all 2>/dev/null | head -10 | sed 's/^/    /' >&2
 			echo "  Look at it, then remove again." >&2
 			exit 1
 		fi

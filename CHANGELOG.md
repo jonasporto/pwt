@@ -28,8 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - any question git cannot answer (a broken index, a HEAD with no commit
     yet): an error is no longer read as "nothing to lose".
   `--discard` removes anyway and lists what is lost.
-- Remove looks again right before the folder goes: a commit or a file made
-  by the teardown, the pre-remove hook or a kill delegation stops it.
+- Remove looks again right before the folder goes, comparing content (the
+  tree of the tracked files and a hash of each new file) with what the
+  backup saw: a commit, a file changed again, or a new file made by the
+  teardown, the pre-remove hook or a kill delegation stops it, even when
+  `status.showUntrackedFiles=no` hides new files from `git status`.
 - The backup of unsaved work is made, and read back, BEFORE the teardown
   and hooks run (they may drop databases), and a backup that fails stops the
   removal instead of being skipped silently.

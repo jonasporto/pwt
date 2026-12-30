@@ -283,6 +283,7 @@ _pwt_remove_flags() {
         '--kill-port:Kill processes using the port (opt-in)'
         '--kill-server:Run Pwtfile server --kill, then clear the port'
         '--kill-all:Run Pwtfile server --kill and kill port processes'
+        '--discard:Remove even when commits exist nowhere else (they are lost)'
         '-y:Skip confirmation prompts'
         '--yes:Skip confirmation prompts'
     )

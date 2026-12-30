@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `pwt remove` no longer loses work it was never asked to lose. Before
+  anything runs (a `--kill-<command>`, the Pwtfile's `teardown`, the
+  `pre-remove` hook) it now refuses, naming what is at stake and the command
+  that keeps it:
+  - a clone (`--clone`) with commits or stash entries of its own: they lived
+    only in that folder and were deleted with it, with no warning;
+  - a detached worktree with commits on no branch: nothing held them, and
+    git would collect them later;
+  - a rebase, merge, cherry-pick, revert or bisect in progress, or
+    unresolved conflicts: the half-done work was removed even though the
+    backup could not save it;
+  - a worktree locked with `git worktree lock`: the teardown used to run
+    first, then git refused.
+  `--discard` removes anyway and lists what is lost.
+- The backup of unsaved work is made, and read back, BEFORE the teardown
+  and hooks run (they may drop databases), and a backup that fails stops the
+  removal instead of being skipped silently.
+- The backup no longer uses `git stash`, which is one list shared by every
+  worktree of a repository: the tracked changes are kept as a snapshot
+  commit on `refs/pwt/trash/<name>/<time>` and as the usual patch in
+  `~/.pwt/trash`.
+- New files whose names have spaces, accents or other quoted characters,
+  and symbolic links, are now backed up; before, only plainly named regular
+  files were.
+- Ignored files (an `.env`, say) are named before the folder goes; they are
+  not kept.
+- With `-y`, remove no longer claims the changes "will be LOST" while
+  backing them up.
+- `pwt restore <backup>` can recreate a removed worktree again: it stopped
+  with "command not found" before creating it.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

@@ -350,10 +350,17 @@ Options:
   --kill-port       Kill processes using the port
   --kill-<command>  Run Pwtfile <command> --kill before removal
   --kill-all        Run Pwtfile server --kill and kill port processes
-  -y, --yes         Skip confirmation prompts
+  -y, --yes         Skip confirmation prompts (the backup still runs)
+  --discard         Remove even when commits or a clone's stash entries
+                    exist nowhere else: they are lost, and named
   -h, --help        Show this help
 
-Safety: Dirty worktrees are backed up to ~/.pwt/trash/
+Safety: before anything runs, remove refuses a worktree locked by git,
+one in the middle of a rebase, merge, cherry-pick, revert or bisect, and
+commits or a clone's stash entries held nowhere else. Unsaved changes and
+new files are backed up to ~/.pwt/trash/ and read back before any hook or
+teardown runs (pwt restore brings them back). Ignored files are named,
+not kept.
 ```
 
 ## pwt rm {#rm}

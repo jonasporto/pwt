@@ -7209,8 +7209,11 @@ _restore_backup() {
         echo -e "  Base:   ${base:-master}"
         echo ""
 
-        # Create the worktree using cmd_create
+        # Create the worktree using cmd_create, which lives in the worktree
+        # module: without it this step answered "command not found" (127)
+        # and no backup could be restored into a new worktree.
         # Pass description if available
+        load_module worktree
         if [ -n "$desc" ]; then
             cmd_create "$branch" "${base:-master}" "$desc"
         else

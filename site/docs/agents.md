@@ -414,7 +414,12 @@ migrations on its own.
 Ask the user before running any of these, and never as a "cleanup" reflex:
 
 - `pwt remove` deletes a worktree. Uncommitted work is backed up to
-  `~/.pwt/trash`, recoverable with `pwt restore`, but the worktree is gone.
+  `~/.pwt/trash` (read back before any hook or teardown runs), recoverable
+  with `pwt restore`, but the worktree is gone. It refuses, saying why and the
+  command that settles it, a worktree locked by git, a paused rebase, merge,
+  cherry-pick, revert or bisect, unresolved conflicts, and commits or a
+  clone's stash entries that exist nowhere else. Never pass `--discard`
+  without the user's word: it gives those up.
 - `pwt auto-remove --execute` (alias `cleanup`) is bulk removal of merged
   worktrees. It is dry-run by default; **preview first**:
   `pwt auto-remove <target> --dry-run` works non-interactively and changes

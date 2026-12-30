@@ -442,7 +442,7 @@ integration, `@there` has no previous line to read and says so.
 | `meta set <wt> <key> <val>` | Free-form worktree metadata (what dashboards read) |
 | `doctor` | Check machine, project layout, and the Pwtfile's own `doctor()` hook |
 | `self` | List installed pwt versions / switch active (`self use <target>`) |
-| `remove <worktree>` | Remove worktree (`--with-branch`, `--kill-port`) |
+| `remove <worktree>` | Remove worktree (`--with-branch`, `--kill-port`, `--discard`); refuses what would be lost, backs up the rest first |
 | `auto-remove [target]` | Bulk-remove merged worktrees (dry-run by default, `--execute`) |
 | `restore [backup] [wt]` | Recover uncommitted work that `remove` backed up to trash |
 | `patch apply [wt] <file\|->` | Land a mailbox (`git am -3`) or a diff on a worktree; refuses when unsafe, aborts on conflict (`--json`, `--repair`) |

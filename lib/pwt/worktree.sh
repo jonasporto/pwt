@@ -1053,6 +1053,229 @@ cmd_auto_remove() {
 }
 
 # Command: remove
+# ============================================================
+# pwt remove: what would be lost, looked at before anything runs
+# ============================================================
+#
+# A folder is removed only when everything in it is held somewhere else,
+# or kept in the trash and read back. Two kinds of folder hold different
+# things: a linked worktree shares the main repository's refs, stash and
+# objects (its branch outlives the folder), while a clone (`--clone`) is a
+# repository of its own whose branches, commits and stash go with it.
+
+# Commits of <dir> that no branch, tag or remote-tracking ref holds: for a
+# linked worktree, the detached HEAD's own commits (the repository's refs
+# are shared); for a clone, also its branches and tags not on its remotes.
+# Prints one "sha subject" per line, newest first.
+_remove_commits_held_nowhere() {
+	local dir="$1" kind="$2"
+	if [ "$kind" = clone ]; then
+		git -C "$dir" log --format='%h %s' HEAD --branches --tags --not --remotes 2>/dev/null
+	else
+		git -C "$dir" log --format='%h %s' HEAD --not --branches --tags --remotes 2>/dev/null
+	fi
+}
+
+# The git operation paused in <dir> (rebase, merge, cherry-pick, revert,
+# bisect), with the command that settles it: "name<TAB>command".
+_remove_paused_operation() {
+	local dir="$1" path
+	path=$(git -C "$dir" rev-parse --git-path rebase-merge 2>/dev/null)
+	[[ "$path" == /* ]] || path="$dir/$path"
+	if [ -d "$path" ] || [ -d "${path%rebase-merge}rebase-apply" ]; then
+		printf 'rebase\tgit -C "%s" rebase --continue (or --abort)' "$dir"
+		return 0
+	fi
+	local base="${path%rebase-merge}" op
+	for op in MERGE_HEAD:merge CHERRY_PICK_HEAD:cherry-pick REVERT_HEAD:revert BISECT_LOG:bisect; do
+		if [ -f "$base${op%%:*}" ]; then
+			local verb="${op#*:}"
+			case "$verb" in
+			bisect) printf 'bisect\tgit -C "%s" bisect reset' "$dir" ;;
+			*) printf '%s\tgit -C "%s" %s --continue (or --abort)' "$verb" "$dir" "$verb" ;;
+			esac
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Whether git has <dir> locked (`git worktree lock`): prints the reason.
+_remove_lock_reason() {
+	local dir="$1" real line found=false
+	real=$(cd "$dir" 2>/dev/null && pwd -P) || return 1
+	while IFS= read -r line; do
+		case "$line" in
+		"worktree "*)
+			found=false
+			local listed="${line#worktree }"
+			[ "$(cd "$listed" 2>/dev/null && pwd -P)" = "$real" ] && found=true
+			;;
+		locked*)
+			if [ "$found" = true ]; then
+				local reason="${line#locked}"
+				printf '%s' "${reason# }"
+				return 0
+			fi
+			;;
+		esac
+	done < <(git -C "$MAIN_APP" worktree list --porcelain 2>/dev/null)
+	return 1
+}
+
+# Looks at <dir> before anything runs and refuses, saying why and the
+# command that settles it, when removing it would lose what the trash does
+# not keep. --discard gives up commits and stash entries held nowhere else,
+# and says so; it never skips the other refusals.
+_remove_look() {
+	local name="$1" dir="$2" kind="$3" discard="$4"
+	local refused=false reason
+
+	if [ "$kind" != clone ] && reason=$(_remove_lock_reason "$dir"); then
+		pwt_error "⛔ $name is locked by git${reason:+ ($reason)}: nothing was run or removed."
+		echo "  When nothing uses it any more: git worktree unlock \"$dir\"" >&2
+		refused=true
+	fi
+
+	local paused
+	if paused=$(_remove_paused_operation "$dir"); then
+		pwt_error "⛔ A ${paused%%$'\t'*} is in progress in $name: nothing was run or removed."
+		echo "  Finish it first: ${paused#*$'\t'}" >&2
+		refused=true
+	elif [ -n "$(git -C "$dir" ls-files -u 2>/dev/null | head -1)" ]; then
+		pwt_error "⛔ $name has unresolved conflicts: nothing was run or removed."
+		echo "  Resolve them (git -C \"$dir\" status), then remove." >&2
+		refused=true
+	fi
+
+	local commits stashes=0
+	commits=$(_remove_commits_held_nowhere "$dir" "$kind")
+	if [ "$kind" = clone ]; then
+		stashes=$(git -C "$dir" rev-list --walk-reflogs --count refs/stash 2>/dev/null) || stashes=0
+		case "$stashes" in *[!0-9]* | "") stashes=0 ;; esac
+	fi
+	if [ -n "$commits" ] || [ "$stashes" -gt 0 ]; then
+		if [ "$discard" = true ]; then
+			echo -e "${YELLOW}--discard: these are lost with the folder:${NC}"
+			[ -n "$commits" ] && printf '%s\n' "$commits" | sed 's/^/  commit /'
+			[ "$stashes" -gt 0 ] && echo "  $stashes stash entries of the clone"
+		else
+			local count
+			count=$(printf '%s\n' "$commits" | grep -c . || true)
+			if [ "$count" -gt 0 ]; then
+				pwt_error "⛔ $name holds $count commit(s) that exist nowhere else: nothing was run or removed."
+				printf '%s\n' "$commits" | head -10 | sed 's/^/    /' >&2
+				if [ "$kind" = clone ]; then
+					echo "  Keep them in the main repository: git -C \"$dir\" push origin <branch> (for each branch)" >&2
+				else
+					echo "  Keep them on a branch: git -C \"$dir\" branch <new-branch>" >&2
+				fi
+			fi
+			if [ "$stashes" -gt 0 ]; then
+				pwt_error "⛔ $name is a clone with $stashes stash entries of its own: they go with the folder."
+				echo "  Apply or drop them first: git -C \"$dir\" stash list" >&2
+			fi
+			echo "  Or give them up: pwt remove $name --discard" >&2
+			refused=true
+		fi
+	fi
+
+	[ "$refused" = false ]
+}
+
+# Ignored files are not kept (they are not git's): name them, so nobody
+# learns of a lost .env afterwards.
+_remove_name_ignored() {
+	local dir="$1" ignored count
+	ignored=$(git -C "$dir" ls-files --others --ignored --exclude-standard --directory 2>/dev/null)
+	[ -n "$ignored" ] || return 0
+	count=$(printf '%s\n' "$ignored" | grep -c .)
+	echo -e "${YELLOW}Ignored by git, not kept ($count):${NC} $(printf '%s\n' "$ignored" | head -8 | tr '\n' ' ')$([ "$count" -gt 8 ] && echo "…")"
+}
+
+# Keeps what is unsaved in the trash BEFORE anything else runs, and reads it
+# back: tracked changes as a patch (from a snapshot commit held on
+# refs/pwt/trash/<name>/<time>, never the stash, which is one list shared
+# by every worktree of a repository), new files copied under any name,
+# links as links. Returns non-zero, having removed nothing, on any failure.
+_remove_backup() {
+	local name="$1" dir="$2"
+	local backup_dir="$PWT_DIR/trash"
+	local timestamp
+	timestamp=$(date +%Y%m%d_%H%M%S)
+	local backup_name="${name}_${timestamp}"
+
+	if ! mkdir -p "$backup_dir" 2>/dev/null || [ ! -w "$backup_dir" ]; then
+		pwt_error "⛔ Backup failed: cannot write $backup_dir. Nothing was removed."
+		return 1
+	fi
+
+	local meta_branch meta_base meta_port meta_desc
+	meta_branch=$(get_metadata "$name" "branch" 2>/dev/null)
+	[ -n "$meta_branch" ] || meta_branch=$(git -C "$dir" branch --show-current 2>/dev/null)
+	meta_base=$(get_metadata "$name" "base" 2>/dev/null)
+	meta_port=$(get_metadata "$name" "port" 2>/dev/null)
+	meta_desc=$(get_metadata "$name" "description" 2>/dev/null)
+	if ! {
+		printf 'worktree=%s\n' "$(_state_escape "$name")"
+		printf 'branch=%s\n' "$(_state_escape "$meta_branch")"
+		printf 'base=%s\n' "$(_state_escape "$meta_base")"
+		printf 'port=%s\n' "$meta_port"
+		printf 'description=%s\n' "$(_state_escape "$meta_desc")"
+		printf 'project=%s\n' "$(_state_escape "$CURRENT_PROJECT")"
+		printf 'timestamp=%s\n' "$timestamp"
+		printf 'date=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+	} >"$backup_dir/${backup_name}.trash" 2>/dev/null; then
+		pwt_error "⛔ Backup failed: cannot write $backup_dir/${backup_name}.trash. Nothing was removed."
+		return 1
+	fi
+	echo -e "  ${CYAN}✓ Metadata saved to ~/.pwt/trash/${backup_name}.trash${NC}"
+
+	# Tracked changes: a snapshot commit (`git stash create` writes the
+	# commit and leaves the stash list alone), held by a ref of its own.
+	local snapshot
+	if ! snapshot=$(git -C "$dir" stash create "pwt-backup-$timestamp" 2>/dev/null); then
+		pwt_error "⛔ Backup failed: git could not snapshot the tracked changes of $name. Nothing was removed."
+		return 1
+	fi
+	if [ -n "$snapshot" ]; then
+		local patch="$backup_dir/${backup_name}.patch"
+		if ! git -C "$dir" update-ref "refs/pwt/trash/$name/$timestamp" "$snapshot" 2>/dev/null ||
+			! git -C "$dir" diff --binary HEAD "$snapshot" >"$patch" 2>/dev/null ||
+			[ ! -s "$patch" ]; then
+			pwt_error "⛔ Backup failed: the tracked changes of $name could not be written to $patch. Nothing was removed."
+			return 1
+		fi
+		echo -e "  ${CYAN}✓ Tracked changes backed up to ~/.pwt/trash/${backup_name}.patch${NC}"
+	fi
+
+	# New files, by NUL-separated name (a space, an accent or a newline in a
+	# name is still a name), links copied as links, each one read back.
+	local untracked_backup="$backup_dir/${backup_name}_untracked" file copied=0
+	while IFS= read -r -d '' file; do
+		[ -e "$dir/$file" ] || [ -L "$dir/$file" ] || continue
+		if ! mkdir -p "$untracked_backup/$(dirname "$file")" 2>/dev/null ||
+			! cp -P -p "$dir/$file" "$untracked_backup/$file" 2>/dev/null; then
+			pwt_error "⛔ Backup failed: could not copy '$file' to the trash. Nothing was removed."
+			return 1
+		fi
+		if [ -L "$dir/$file" ]; then
+			[ "$(readlink "$dir/$file")" = "$(readlink "$untracked_backup/$file")" ] || {
+				pwt_error "⛔ Backup failed: the copy of the link '$file' differs. Nothing was removed."
+				return 1
+			}
+		elif ! cmp -s "$dir/$file" "$untracked_backup/$file"; then
+			pwt_error "⛔ Backup failed: the copy of '$file' differs from the file. Nothing was removed."
+			return 1
+		fi
+		copied=$((copied + 1))
+	done < <(git -C "$dir" ls-files -z --others --exclude-standard 2>/dev/null)
+	if [ "$copied" -gt 0 ]; then
+		echo -e "  ${CYAN}✓ $copied new file(s) backed up and read back: ~/.pwt/trash/${backup_name}_untracked/${NC}"
+	fi
+	return 0
+}
+
 cmd_remove() {
 	local name=""
 	local with_branch=false
@@ -1060,6 +1283,7 @@ cmd_remove() {
 	local kill_port=false
 	local kill_delegations=""
 	local auto_yes=false
+	local discard=false
 
 	# Parse arguments
 	while [ $# -gt 0 ]; do
@@ -1096,6 +1320,10 @@ cmd_remove() {
 			auto_yes=true
 			shift
 			;;
+		--discard)
+			discard=true
+			shift
+			;;
 		-h | --help)
 			echo "Usage: pwt remove|rm [worktree] [options]"
 			echo ""
@@ -1109,10 +1337,17 @@ cmd_remove() {
 			echo "  --kill-port       Kill processes using the port"
 			echo "  --kill-<command>  Run Pwtfile <command> --kill before removal"
 			echo "  --kill-all        Run Pwtfile server --kill and kill port processes"
-			echo "  -y, --yes         Skip confirmation prompts"
+			echo "  -y, --yes         Skip confirmation prompts (the backup still runs)"
+			echo "  --discard         Remove even when commits or a clone's stash entries"
+			echo "                    exist nowhere else: they are lost, and named"
 			echo "  -h, --help        Show this help"
 			echo ""
-			echo "Safety: Dirty worktrees are backed up to ~/.pwt/trash/"
+			echo "Safety: before anything runs, remove refuses a worktree locked by git,"
+			echo "one in the middle of a rebase, merge, cherry-pick, revert or bisect, and"
+			echo "commits or a clone's stash entries held nowhere else. Unsaved changes and"
+			echo "new files are backed up to ~/.pwt/trash/ and read back before any hook or"
+			echo "teardown runs (pwt restore brings them back). Ignored files are named,"
+			echo "not kept."
 			return 0
 			;;
 		-*)
@@ -1201,6 +1436,16 @@ cmd_remove() {
 	export PWT_PROJECT="$CURRENT_PROJECT"
 	export MAIN_APP="$MAIN_APP"
 
+	# THE LOOK, before anything runs (a kill delegation, teardown, a hook):
+	# what removing this folder would lose that the trash does not keep.
+	local workspace_mode=$(get_metadata "$name" "mode")
+	workspace_mode="${workspace_mode:-worktree}" # Default to worktree for backwards compatibility
+	[ -d "$worktree_dir/.git" ] && workspace_mode=clone
+	if [ -d "$worktree_dir" ]; then
+		_remove_look "$name" "$worktree_dir" "$workspace_mode" "$discard" || exit 1
+		_remove_name_ignored "$worktree_dir"
+	fi
+
 	# SAFETY: Check for uncommitted changes BEFORE any destructive step.
 	# This confirmation used to come after the --kill delegations, so an
 	# aborted remove had already killed the worktree's servers/workers.
@@ -1228,10 +1473,10 @@ cmd_remove() {
 		echo ""
 
 		if [ "$auto_yes" = true ]; then
-			echo -e "${YELLOW}Proceeding due to -y flag (changes will be LOST)${NC}"
+			echo -e "${YELLOW}Proceeding due to -y flag: the changes are backed up to ~/.pwt/trash first (pwt restore)${NC}"
 		elif [ -t 0 ]; then
 			# Interactive terminal - ask for confirmation
-			if ! confirm_action "Are you SURE you want to remove this worktree? Changes will be PERMANENTLY LOST!"; then
+			if ! confirm_action "Remove this worktree? Its changes are backed up to ~/.pwt/trash first (pwt restore)."; then
 				echo -e "${GREEN}Aborted. Worktree preserved.${NC}"
 				exit 1
 			fi
@@ -1241,6 +1486,13 @@ cmd_remove() {
 			echo "Use 'pwt remove $name -y' to force removal"
 			exit 1
 		fi
+	fi
+
+	# SAFETY: the backup is made and read back BEFORE anything else runs: a
+	# teardown or pre-remove hook may drop databases, and a kill delegation
+	# stops servers, and neither can be undone if the backup then fails.
+	if [ "$has_changes" = true ] && [ -d "$worktree_dir" ]; then
+		_remove_backup "$name" "$worktree_dir" || exit 1
 	fi
 
 	local kill_target
@@ -1332,64 +1584,6 @@ cmd_remove() {
 		else
 			clear_current_symlink
 			echo -e "  ${CYAN}Cleared current symlink${NC}"
-		fi
-	fi
-
-	# Get workspace mode (clone or worktree)
-	local workspace_mode=$(get_metadata "$name" "mode")
-	workspace_mode="${workspace_mode:-worktree}" # Default to worktree for backwards compatibility
-
-	# SAFETY: Backup uncommitted changes before removing
-	if [ "$has_changes" = true ] && [ -d "$worktree_dir" ]; then
-		local backup_dir="$PWT_DIR/trash"
-		local timestamp=$(date +%Y%m%d_%H%M%S)
-		local backup_name="${name}_${timestamp}"
-
-		mkdir -p "$backup_dir"
-
-		# Save metadata for restore (branch, base, port, etc.)
-		local meta_branch=$(get_metadata "$name" "branch" 2>/dev/null || git -C "$worktree_dir" branch --show-current 2>/dev/null || echo "")
-		local meta_base=$(get_metadata "$name" "base" 2>/dev/null || echo "")
-		local meta_port=$(get_metadata "$name" "port" 2>/dev/null || echo "")
-		local meta_desc=$(get_metadata "$name" "description" 2>/dev/null || echo "")
-		local meta_project="$CURRENT_PROJECT"
-
-		{
-			printf 'worktree=%s\n' "$(_state_escape "$name")"
-			printf 'branch=%s\n' "$(_state_escape "$meta_branch")"
-			printf 'base=%s\n' "$(_state_escape "$meta_base")"
-			printf 'port=%s\n' "$meta_port"
-			printf 'description=%s\n' "$(_state_escape "$meta_desc")"
-			printf 'project=%s\n' "$(_state_escape "$meta_project")"
-			printf 'timestamp=%s\n' "$timestamp"
-			printf 'date=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
-		} >"$backup_dir/${backup_name}.trash"
-		echo -e "  ${CYAN}✓ Metadata saved to ~/.pwt/trash/${backup_name}.trash${NC}"
-
-		# Try to stash tracked changes
-		if git -C "$worktree_dir" stash push -m "pwt-backup-$timestamp" 2>/dev/null; then
-			local stash_ref=$(git -C "$worktree_dir" stash list | head -1 | cut -d: -f1)
-			if [ -n "$stash_ref" ]; then
-				# Export stash to backup dir
-				git -C "$worktree_dir" stash show -p "$stash_ref" >"$backup_dir/${backup_name}.patch" 2>/dev/null
-				echo -e "  ${CYAN}✓ Tracked changes backed up to ~/.pwt/trash/${backup_name}.patch${NC}"
-			fi
-		fi
-
-		# Backup untracked files
-		local untracked_files=$(git -C "$worktree_dir" ls-files --others --exclude-standard 2>/dev/null)
-		if [ -n "$untracked_files" ]; then
-			local untracked_backup="$backup_dir/${backup_name}_untracked"
-			mkdir -p "$untracked_backup"
-			cd "$worktree_dir"
-			echo "$untracked_files" | while read -r file; do
-				if [ -f "$file" ]; then
-					local dir=$(dirname "$file")
-					mkdir -p "$untracked_backup/$dir"
-					cp "$file" "$untracked_backup/$file" 2>/dev/null
-				fi
-			done
-			echo -e "  ${CYAN}✓ Untracked files backed up to ~/.pwt/trash/${backup_name}_untracked/${NC}"
 		fi
 	fi
 

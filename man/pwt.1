@@ -114,7 +114,13 @@ them in list, cd, use, current, and info commands.
 Alias for adopt.
 .TP
 .B remove\fR|\fBrm \fINAME\fR
-Remove a worktree and clean up resources
+Remove a worktree and clean up resources. Before anything runs (a kill
+delegation, teardown, a hook) it refuses a worktree locked by git, one in the
+middle of a rebase, merge, cherry\-pick, revert or bisect, one with unresolved
+conflicts, and commits (or a clone's stash entries) that exist nowhere else,
+naming them and the command that keeps them. Unsaved changes and new files are
+backed up to \fI~/.pwt/trash\fR and read back first (\fBpwt restore\fR brings
+them back); ignored files are named, not kept.
 .RS
 .TP
 .BR \-\-with\-branch
@@ -129,8 +135,12 @@ Kill processes using the port
 .BR \-\-kill\-\fICOMMAND\fR
 Run Pwtfile COMMAND --kill before removal, then clear the allocated port
 .TP
+.BR \-\-discard
+Remove even when commits or a clone's stash entries exist nowhere else: they
+are lost, and named
+.TP
 .BR \-y ", " \-\-yes
-Skip confirmation prompts
+Skip confirmation prompts (the backup still runs)
 .RE
 .TP
 .B list\fR|\fBls \fR[\fIOPTIONS\fR]

@@ -120,6 +120,7 @@ complete -c pwt -n '__pwt_using_command copy' -a '(__pwt_worktrees)' -d 'Worktre
 complete -c pwt -n '__pwt_using_command remove' -a '(__pwt_worktrees)' -d 'Worktree'
 complete -c pwt -n '__pwt_using_command remove' -l with-branch -d 'Also delete branch'
 complete -c pwt -n '__pwt_using_command remove' -l force-branch -d 'Force delete branch'
+complete -c pwt -n '__pwt_using_command remove' -l discard -d 'Remove even when commits exist nowhere else'
 complete -c pwt -n '__pwt_using_command remove' -l kill-port -d 'Kill port processes'
 complete -c pwt -n '__pwt_using_command remove' -l kill-server -d 'Run Pwtfile server --kill, then clear the port'
 complete -c pwt -n '__pwt_using_command remove' -l kill-all -d 'Kill all processes'

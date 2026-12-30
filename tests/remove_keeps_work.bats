@@ -41,7 +41,7 @@ wt() { echo "$TEST_WORKTREES/$1"; }
 
 commit_in() {
     local dir="$1" file="$2"
-    echo "$file" >"$dir/$file"
+    echo "$file" >|"$dir/$file"
     git -C "$dir" add "$file"
     git -C "$dir" commit -q -m "Commit $file"
 }
@@ -127,12 +127,12 @@ PWTEOF
 
 @test "an open merge with my half-solved text is refused, even with -y" {
     "$PWT_BIN" create cf "$BASE_BRANCH" --no-use >/dev/null 2>&1
-    echo "a" >"$(wt cf)/file.txt"
+    echo "a" >|"$(wt cf)/file.txt"
     git -C "$(wt cf)" commit -q -am "a"
-    echo "b" >"$TEST_REPO/file.txt"
+    echo "b" >|"$TEST_REPO/file.txt"
     git -C "$TEST_REPO" commit -q -am "b"
     git -C "$(wt cf)" merge "$BASE_BRANCH" >/dev/null 2>&1 || true
-    echo "my half-solved text" >"$(wt cf)/file.txt"
+    echo "my half-solved text" >|"$(wt cf)/file.txt"
     teardown_marks_order
 
     run "$PWT_BIN" remove cf -y
@@ -145,12 +145,12 @@ PWTEOF
 
 @test "a paused rebase is refused, even with -y" {
     "$PWT_BIN" create rb "$BASE_BRANCH" --no-use >/dev/null 2>&1
-    echo "a" >"$(wt rb)/file.txt"
+    echo "a" >|"$(wt rb)/file.txt"
     git -C "$(wt rb)" commit -q -am "a"
-    echo "b" >"$TEST_REPO/file.txt"
+    echo "b" >|"$TEST_REPO/file.txt"
     git -C "$TEST_REPO" commit -q -am "b"
     git -C "$(wt rb)" rebase "$BASE_BRANCH" >/dev/null 2>&1 || true
-    echo "resolved half" >"$(wt rb)/file.txt"
+    echo "resolved half" >|"$(wt rb)/file.txt"
     git -C "$(wt rb)" add file.txt
 
     run "$PWT_BIN" remove rb -y
@@ -318,7 +318,7 @@ PWTEOF
 @test "a broken index refuses, and says why" {
     "$PWT_BIN" create bi "$BASE_BRANCH" --no-use >/dev/null 2>&1
     echo "changed" >>"$(wt bi)/file.txt"
-    printf garbage >"$(git -C "$(wt bi)" rev-parse --absolute-git-dir)/index"
+    printf garbage >|"$(git -C "$(wt bi)" rev-parse --absolute-git-dir)/index"
 
     run "$PWT_BIN" remove bi -y
     [ "$status" -ne 0 ]

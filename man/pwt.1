@@ -117,8 +117,11 @@ Alias for adopt.
 Remove a worktree and clean up resources. Before anything runs (a kill
 delegation, teardown, a hook) it refuses a worktree locked by git, one in the
 middle of a rebase, merge, cherry\-pick, revert or bisect, one with unresolved
-conflicts, and commits (or a clone's stash entries) that exist nowhere else,
-naming them and the command that keeps them. Unsaved changes and new files are
+conflicts or with tracked files git is told not to look at (assume\-unchanged,
+skip\-worktree), and commits (or a clone's stash entries) that no ref of the
+main repository holds, naming them and the command that keeps them. A
+question git cannot answer refuses too, and it looks again right before the
+folder goes. Unsaved changes and new files are
 backed up to \fI~/.pwt/trash\fR and read back first (\fBpwt restore\fR brings
 them back); ignored files are named, not kept.
 .RS

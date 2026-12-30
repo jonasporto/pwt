@@ -70,7 +70,7 @@ PWTEOF
     run "$PWT_BIN" remove cl </dev/null
     [ "$status" -ne 0 ]
     [ -d "$(wt cl)" ]
-    [[ "$output" == *"exist nowhere else"* ]]
+    [[ "$output" == *"nowhere else"* ]]
     [[ "$output" == *"Commit only-here.txt"* ]]
     [[ "$output" == *"push origin"* ]]
 }
@@ -278,4 +278,118 @@ PWTEOF
     [ "$status" -eq 0 ]
     grep -q changed "$(wt rt)/file.txt"
     [ -f "$(wt rt)/new file.txt" ]
+}
+
+# ============================================
+# What git cannot answer refuses
+# ============================================
+
+@test "a clone pushed, then its branch deleted in the main repository, is kept" {
+    "$PWT_BIN" create clg "$BASE_BRANCH" --clone --no-use >/dev/null 2>&1
+    git -C "$(wt clg)" switch -q -c feature
+    commit_in "$(wt clg)" mine.txt
+    local sha
+    sha=$(git -C "$(wt clg)" rev-parse HEAD)
+    git -C "$(wt clg)" push -q origin feature
+    git -C "$TEST_REPO" branch -q -D feature
+    git -C "$TEST_REPO" reflog expire --expire=now --all
+    git -C "$TEST_REPO" gc -q --prune=now
+
+    run "$PWT_BIN" remove clg -y
+    [ "$status" -ne 0 ]
+    [ -d "$(wt clg)" ]
+    git -C "$(wt clg)" cat-file -e "$sha"
+    [[ "$output" == *"no ref of the main repository holds it"* ]]
+    [[ "$output" == *"feature"* ]]
+}
+
+@test "a clone whose HEAD has no commit yet, with a commit on another branch, is kept" {
+    "$PWT_BIN" create clu "$BASE_BRANCH" --clone --no-use >/dev/null 2>&1
+    git -C "$(wt clu)" switch -q -c feature
+    commit_in "$(wt clu)" mine.txt
+    git -C "$(wt clu)" switch -q --orphan empty
+
+    run "$PWT_BIN" remove clu -y
+    [ "$status" -ne 0 ]
+    [ -d "$(wt clu)" ]
+    [[ "$output" == *"feature"* ]]
+}
+
+@test "a broken index refuses, and says why" {
+    "$PWT_BIN" create bi "$BASE_BRANCH" --no-use >/dev/null 2>&1
+    echo "changed" >>"$(wt bi)/file.txt"
+    printf garbage >"$(git -C "$(wt bi)" rev-parse --absolute-git-dir)/index"
+
+    run "$PWT_BIN" remove bi -y
+    [ "$status" -ne 0 ]
+    [ -d "$(wt bi)" ]
+    grep -q changed "$(wt bi)/file.txt"
+    [[ "$output" == *"git cannot"* ]]
+}
+
+@test "a commit made by teardown is not lost" {
+    "$PWT_BIN" create hk "$BASE_BRANCH" --detach --no-use >/dev/null 2>&1
+    cat >"$TEST_REPO/Pwtfile" <<PWTEOF
+teardown() {
+    cd "\$PWT_WORKTREE_PATH" && echo late >late.txt && git add late.txt && git commit -q -m late &&
+        git rev-parse HEAD >"$TEST_TEMP_DIR/late"
+}
+PWTEOF
+
+    run "$PWT_BIN" remove hk -y
+    [ "$status" -ne 0 ]
+    [ -d "$(wt hk)" ]
+    git -C "$(wt hk)" cat-file -e "$(cat "$TEST_TEMP_DIR/late")"
+    [[ "$output" == *"nothing was removed"* ]]
+}
+
+@test "a file made by teardown after the backup stops the removal" {
+    "$PWT_BIN" create hf "$BASE_BRANCH" --no-use >/dev/null 2>&1
+    cat >"$TEST_REPO/Pwtfile" <<'PWTEOF'
+teardown() {
+    echo "written late" >"$PWT_WORKTREE_PATH/late.txt"
+}
+PWTEOF
+
+    run "$PWT_BIN" remove hf -y
+    [ "$status" -ne 0 ]
+    [ -f "$(wt hf)/late.txt" ]
+    [[ "$output" == *"changed after its backup"* ]]
+}
+
+@test "an edit under assume-unchanged is refused, and the file named" {
+    "$PWT_BIN" create au "$BASE_BRANCH" --no-use >/dev/null 2>&1
+    echo "hidden" >>"$(wt au)/file.txt"
+    git -C "$(wt au)" update-index --assume-unchanged file.txt
+
+    run "$PWT_BIN" remove au -y
+    [ "$status" -ne 0 ]
+    [ -d "$(wt au)" ]
+    grep -q hidden "$(wt au)/file.txt"
+    [[ "$output" == *"assume-unchanged file.txt"* ]]
+}
+
+@test "an edit under skip-worktree is refused too" {
+    "$PWT_BIN" create sw "$BASE_BRANCH" --no-use >/dev/null 2>&1
+    echo "hidden" >>"$(wt sw)/file.txt"
+    git -C "$(wt sw)" update-index --skip-worktree file.txt
+
+    run "$PWT_BIN" remove sw -y
+    [ "$status" -ne 0 ]
+    [ -d "$(wt sw)" ]
+    [[ "$output" == *"skip-worktree file.txt"* ]]
+}
+
+@test "a clone's patch applies under a personal diff config, and its snapshot is held by the main repository" {
+    git config --global diff.noprefix true
+    git config --global color.ui always
+    "$PWT_BIN" create clc "$BASE_BRANCH" --clone --no-use >/dev/null 2>&1
+    echo "edit" >>"$(wt clc)/file.txt"
+
+    run "$PWT_BIN" remove clc -y
+    [ "$status" -eq 0 ]
+    local patch
+    patch=$(echo "$PWT_DIR"/trash/clc_*.patch)
+    git -C "$TEST_REPO" apply --check "$patch"
+    [ -n "$(git -C "$TEST_REPO" for-each-ref refs/pwt/trash/clc/)" ]
 }

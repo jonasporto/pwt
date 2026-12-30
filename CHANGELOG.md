@@ -13,22 +13,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pre-remove` hook) it now refuses, naming what is at stake and the command
   that keeps it:
   - a clone (`--clone`) with commits or stash entries of its own: they lived
-    only in that folder and were deleted with it, with no warning;
+    only in that folder and were deleted with it, with no warning. A clone's
+    commits count as kept only when a ref of the main repository holds them
+    (its `origin/*` refs are copies that may be out of date);
   - a detached worktree with commits on no branch: nothing held them, and
     git would collect them later;
   - a rebase, merge, cherry-pick, revert or bisect in progress, or
     unresolved conflicts: the half-done work was removed even though the
     backup could not save it;
   - a worktree locked with `git worktree lock`: the teardown used to run
-    first, then git refused.
+    first, then git refused;
+  - tracked files marked assume-unchanged or skip-worktree (outside a sparse
+    checkout): an edit in them is invisible to git, so no backup could keep it;
+  - any question git cannot answer (a broken index, a HEAD with no commit
+    yet): an error is no longer read as "nothing to lose".
   `--discard` removes anyway and lists what is lost.
+- Remove looks again right before the folder goes: a commit or a file made
+  by the teardown, the pre-remove hook or a kill delegation stops it.
 - The backup of unsaved work is made, and read back, BEFORE the teardown
   and hooks run (they may drop databases), and a backup that fails stops the
   removal instead of being skipped silently.
 - The backup no longer uses `git stash`, which is one list shared by every
   worktree of a repository: the tracked changes are kept as a snapshot
-  commit on `refs/pwt/trash/<name>/<time>` and as the usual patch in
-  `~/.pwt/trash`.
+  commit on `refs/pwt/trash/<name>/<time>` in the main repository (a
+  clone's too) and as the usual patch in `~/.pwt/trash`. The patch is
+  written the same way whatever the git config says (no prefix changes,
+  colour, external diff or textconv), and is proved by applying it to a
+  scratch index and finding the snapshot's tree.
 - New files whose names have spaces, accents or other quoted characters,
   and symbolic links, are now backed up; before, only plainly named regular
   files were.

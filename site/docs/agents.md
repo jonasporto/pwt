@@ -417,8 +417,9 @@ Ask the user before running any of these, and never as a "cleanup" reflex:
   `~/.pwt/trash` (read back before any hook or teardown runs), recoverable
   with `pwt restore`, but the worktree is gone. It refuses, saying why and the
   command that settles it, a worktree locked by git, a paused rebase, merge,
-  cherry-pick, revert or bisect, unresolved conflicts, and commits or a
-  clone's stash entries that exist nowhere else. Never pass `--discard`
+  cherry-pick, revert or bisect, unresolved conflicts, tracked files hidden
+  by assume-unchanged or skip-worktree, any question git cannot answer, and
+  commits or a clone's stash entries that no ref of the main repository holds. Never pass `--discard`
   without the user's word: it gives those up.
 - `pwt auto-remove --execute` (alias `cleanup`) is bulk removal of merged
   worktrees. It is dry-run by default; **preview first**:

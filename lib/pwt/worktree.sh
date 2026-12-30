@@ -1062,18 +1062,82 @@ cmd_auto_remove() {
 # things: a linked worktree shares the main repository's refs, stash and
 # objects (its branch outlives the folder), while a clone (`--clone`) is a
 # repository of its own whose branches, commits and stash go with it.
+#
+# THE RULE: a question git cannot answer refuses. An error read as an empty
+# answer ("no commits", "no changes") is how work was lost: every git call
+# below is checked, and a failure stops the removal with git's own words.
 
-# Commits of <dir> that no branch, tag or remote-tracking ref holds: for a
-# linked worktree, the detached HEAD's own commits (the repository's refs
-# are shared); for a clone, also its branches and tags not on its remotes.
-# Prints one "sha subject" per line, newest first.
-_remove_commits_held_nowhere() {
-	local dir="$1" kind="$2"
-	if [ "$kind" = clone ]; then
-		git -C "$dir" log --format='%h %s' HEAD --branches --tags --not --remotes 2>/dev/null
-	else
-		git -C "$dir" log --format='%h %s' HEAD --not --branches --tags --remotes 2>/dev/null
+# Runs git in <dir>; prints its output, or prints git's error and returns 1.
+# Usage: _remove_ask <dir> <git args...>
+_remove_ask() {
+	local dir="$1" out
+	shift
+	if ! out=$(git -C "$dir" "$@" 2>&1); then
+		printf '%s\n' "${out:-git $* failed}" | head -3 >&2
+		return 1
 	fi
+	[ -n "$out" ] && printf '%s\n' "$out"
+	return 0
+}
+
+# HEAD's commit, nothing for a branch with no commit yet (an unborn HEAD
+# holds nothing), or an error when git cannot say which.
+_remove_head_commit() {
+	local dir="$1" commit
+	if commit=$(git -C "$dir" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null); then
+		printf '%s' "$commit"
+		return 0
+	fi
+	git -C "$dir" symbolic-ref -q HEAD >/dev/null 2>&1 && return 0
+	echo "HEAD names neither a commit nor a branch" >&2
+	return 1
+}
+
+# Commits of a linked worktree that no ref of the repository holds (its
+# detached HEAD's own): "sha subject" lines. Returns 1 when git cannot say.
+_remove_linked_commits_held_nowhere() {
+	local dir="$1" head
+	head=$(_remove_head_commit "$dir") || return 1
+	[ -n "$head" ] || return 0
+	_remove_ask "$dir" log --format='%h %s' "$head" --not --glob='refs/*'
+}
+
+# Tips of a clone (branches, tags, a detached HEAD) that no ref of the MAIN
+# repository holds: the clone's origin/* refs are copies, not proof (the
+# branch they name may have been deleted there since). "ref sha subject"
+# lines. Returns 1 when git cannot say.
+_remove_clone_tips_held_nowhere() {
+	local dir="$1" tips head
+	if [ ! -d "$MAIN_APP" ] || ! git -C "$MAIN_APP" rev-parse --git-dir >/dev/null 2>&1; then
+		echo "the main repository ($MAIN_APP) cannot be read" >&2
+		return 1
+	fi
+	tips=$(_remove_ask "$dir" for-each-ref --format='%(objectname) %(refname:short)' refs/heads refs/tags) || return 1
+	head=$(_remove_head_commit "$dir") || return 1
+	if [ -n "$head" ] && ! git -C "$dir" symbolic-ref -q HEAD >/dev/null 2>&1; then
+		tips="$tips"$'\n'"$head HEAD"
+	fi
+	local sha ref commit holders
+	while read -r sha ref; do
+		[ -n "$sha" ] || continue
+		# A tag of a tree or a blob holds no commit.
+		commit=$(git -C "$dir" rev-parse -q --verify "$sha^{commit}" 2>/dev/null) || continue
+		if git -C "$MAIN_APP" cat-file -e "$commit^{commit}" 2>/dev/null; then
+			holders=$(_remove_ask "$MAIN_APP" for-each-ref --count=1 --format='%(refname)' --contains "$commit") || return 1
+			[ -n "$holders" ] && continue
+		fi
+		printf '%s %s\n' "$ref" "$(git -C "$dir" log -1 --format='%h %s' "$commit")"
+	done <<<"$tips"
+}
+
+# The clone's own stash entries: a count, or an error.
+_remove_clone_stash_count() {
+	local dir="$1"
+	git -C "$dir" rev-parse -q --verify refs/stash >/dev/null 2>&1 || {
+		echo 0
+		return 0
+	}
+	_remove_ask "$dir" rev-list --walk-reflogs --count refs/stash
 }
 
 # The git operation paused in <dir> (rebase, merge, cherry-pick, revert,
@@ -1123,50 +1187,94 @@ _remove_lock_reason() {
 	return 1
 }
 
-# Looks at <dir> before anything runs and refuses, saying why and the
-# command that settles it, when removing it would lose what the trash does
-# not keep. --discard gives up commits and stash entries held nowhere else,
-# and says so; it never skips the other refusals.
+# Tracked files git is told not to look at: an edit under assume-unchanged
+# (or skip-worktree outside a sparse checkout) is invisible to status, to
+# the snapshot and to the patch. Prints "flag file" lines.
+_remove_hidden_tracked() {
+	local dir="$1" listing sparse=false
+	listing=$(_remove_ask "$dir" ls-files -v) || return 1
+	[ "$(git -C "$dir" config --bool core.sparseCheckout 2>/dev/null)" = true ] && sparse=true
+	printf '%s\n' "$listing" | awk -v sparse="$sparse" '
+		/^[a-z] / { print "assume-unchanged " substr($0, 3); next }
+		/^S / && sparse != "true" { print "skip-worktree " substr($0, 3) }'
+}
+
+# Looks at <dir> and refuses, saying why and the command that settles it,
+# when removing it would lose what the trash does not keep. <when> is what
+# has happened so far ("nothing was run or removed" before anything runs,
+# "nothing was removed" for the second look after teardown and hooks).
+# --discard gives up commits and stash entries held nowhere else, and says
+# so; it never skips the other refusals.
 _remove_look() {
-	local name="$1" dir="$2" kind="$3" discard="$4"
-	local refused=false reason
+	local name="$1" dir="$2" kind="$3" discard="$4" when="${5:-nothing was run or removed}"
+	local refused=false reason answer
 
 	if [ "$kind" != clone ] && reason=$(_remove_lock_reason "$dir"); then
-		pwt_error "⛔ $name is locked by git${reason:+ ($reason)}: nothing was run or removed."
+		pwt_error "⛔ $name is locked by git${reason:+ ($reason)}: $when."
 		echo "  When nothing uses it any more: git worktree unlock \"$dir\"" >&2
 		refused=true
 	fi
 
 	local paused
 	if paused=$(_remove_paused_operation "$dir"); then
-		pwt_error "⛔ A ${paused%%$'\t'*} is in progress in $name: nothing was run or removed."
+		pwt_error "⛔ A ${paused%%$'\t'*} is in progress in $name: $when."
 		echo "  Finish it first: ${paused#*$'\t'}" >&2
 		refused=true
-	elif [ -n "$(git -C "$dir" ls-files -u 2>/dev/null | head -1)" ]; then
-		pwt_error "⛔ $name has unresolved conflicts: nothing was run or removed."
+	elif ! answer=$(_remove_ask "$dir" ls-files -u 2>&1); then
+		pwt_error "⛔ git cannot read the index of $name: $when."
+		printf '%s\n' "$answer" | sed 's/^/    /' >&2
+		refused=true
+	elif [ -n "$answer" ]; then
+		pwt_error "⛔ $name has unresolved conflicts: $when."
 		echo "  Resolve them (git -C \"$dir\" status), then remove." >&2
 		refused=true
 	fi
 
-	local commits stashes=0
-	commits=$(_remove_commits_held_nowhere "$dir" "$kind")
-	if [ "$kind" = clone ]; then
-		stashes=$(git -C "$dir" rev-list --walk-reflogs --count refs/stash 2>/dev/null) || stashes=0
-		case "$stashes" in *[!0-9]* | "") stashes=0 ;; esac
+	local hidden
+	if ! hidden=$(_remove_hidden_tracked "$dir" 2>&1); then
+		pwt_error "⛔ git cannot list the tracked files of $name: $when."
+		printf '%s\n' "$hidden" | sed 's/^/    /' >&2
+		refused=true
+	elif [ -n "$hidden" ]; then
+		pwt_error "⛔ $name has tracked files git is told not to look at, so an edit in them could not be kept: $when."
+		printf '%s\n' "$hidden" | head -10 | sed 's/^/    /' >&2
+		echo "  Let git see them: git -C \"$dir\" update-index --no-assume-unchanged --no-skip-worktree <file>" >&2
+		refused=true
 	fi
+
+	local commits stashes=0
+	if [ "$kind" = clone ]; then
+		if ! commits=$(_remove_clone_tips_held_nowhere "$dir" 2>&1) ||
+			! stashes=$(_remove_clone_stash_count "$dir" 2>&1); then
+			pwt_error "⛔ git cannot say which commits of $name exist elsewhere: $when."
+			printf '%s\n' "$commits$stashes" | grep -v '^[0-9]*$' | head -3 | sed 's/^/    /' >&2
+			refused=true
+			commits="" stashes=0
+		fi
+	elif ! commits=$(_remove_linked_commits_held_nowhere "$dir" 2>&1); then
+		pwt_error "⛔ git cannot say which commits of $name exist elsewhere: $when."
+		printf '%s\n' "$commits" | head -3 | sed 's/^/    /' >&2
+		refused=true
+		commits=""
+	fi
+	case "$stashes" in *[!0-9]* | "") stashes=0 ;; esac
 	if [ -n "$commits" ] || [ "$stashes" -gt 0 ]; then
 		if [ "$discard" = true ]; then
 			echo -e "${YELLOW}--discard: these are lost with the folder:${NC}"
-			[ -n "$commits" ] && printf '%s\n' "$commits" | sed 's/^/  commit /'
+			[ -n "$commits" ] && printf '%s\n' "$commits" | sed 's/^/  /'
 			[ "$stashes" -gt 0 ] && echo "  $stashes stash entries of the clone"
 		else
 			local count
 			count=$(printf '%s\n' "$commits" | grep -c . || true)
 			if [ "$count" -gt 0 ]; then
-				pwt_error "⛔ $name holds $count commit(s) that exist nowhere else: nothing was run or removed."
+				if [ "$kind" = clone ]; then
+					pwt_error "⛔ $name holds work that exists nowhere else (no ref of the main repository holds it): $when."
+				else
+					pwt_error "⛔ $name holds $count commit(s) that exist nowhere else: $when."
+				fi
 				printf '%s\n' "$commits" | head -10 | sed 's/^/    /' >&2
 				if [ "$kind" = clone ]; then
-					echo "  Keep them in the main repository: git -C \"$dir\" push origin <branch> (for each branch)" >&2
+					echo "  Keep them in the main repository: git -C \"$dir\" push origin <branch> (for each one)" >&2
 				else
 					echo "  Keep them on a branch: git -C \"$dir\" branch <new-branch>" >&2
 				fi
@@ -1193,13 +1301,25 @@ _remove_name_ignored() {
 	echo -e "${YELLOW}Ignored by git, not kept ($count):${NC} $(printf '%s\n' "$ignored" | head -8 | tr '\n' ' ')$([ "$count" -gt 8 ] && echo "…")"
 }
 
+# The patch is written the same way whatever the person's git config says
+# (diff.noprefix, color.ui=always, an external diff or a textconv driver
+# would each make one `git apply` cannot read).
+_remove_plain_diff() {
+	local dir="$1"
+	shift
+	git -C "$dir" -c diff.noprefix=false -c diff.mnemonicPrefix=false -c color.ui=never -c color.diff=never \
+		diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"
+}
+
 # Keeps what is unsaved in the trash BEFORE anything else runs, and reads it
-# back: tracked changes as a patch (from a snapshot commit held on
-# refs/pwt/trash/<name>/<time>, never the stash, which is one list shared
-# by every worktree of a repository), new files copied under any name,
-# links as links. Returns non-zero, having removed nothing, on any failure.
+# back: tracked changes as a snapshot commit held by a ref of the MAIN
+# repository (refs/pwt/trash/<name>/<time>; a clone's own ref would go with
+# the clone), never the stash, which is one list shared by every worktree of
+# a repository; a patch proved by applying it to a scratch index and finding
+# the snapshot's tree; new files copied under any name, links as links.
+# Returns non-zero, having removed nothing, on any failure.
 _remove_backup() {
-	local name="$1" dir="$2"
+	local name="$1" dir="$2" kind="$3"
 	local backup_dir="$PWT_DIR/trash"
 	local timestamp
 	timestamp=$(date +%Y%m%d_%H%M%S)
@@ -1232,44 +1352,76 @@ _remove_backup() {
 	echo -e "  ${CYAN}✓ Metadata saved to ~/.pwt/trash/${backup_name}.trash${NC}"
 
 	# Tracked changes: a snapshot commit (`git stash create` writes the
-	# commit and leaves the stash list alone), held by a ref of its own.
-	local snapshot
-	if ! snapshot=$(git -C "$dir" stash create "pwt-backup-$timestamp" 2>/dev/null); then
+	# commit and leaves the stash list alone).
+	local snapshot answer
+	if ! snapshot=$(git -C "$dir" stash create "pwt-backup-$timestamp" 2>&1); then
 		pwt_error "⛔ Backup failed: git could not snapshot the tracked changes of $name. Nothing was removed."
+		printf '%s\n' "$snapshot" | head -3 | sed 's/^/    /' >&2
 		return 1
 	fi
 	if [ -n "$snapshot" ]; then
+		local ref="refs/pwt/trash/$name/$timestamp"
 		local patch="$backup_dir/${backup_name}.patch"
-		if ! git -C "$dir" update-ref "refs/pwt/trash/$name/$timestamp" "$snapshot" 2>/dev/null ||
-			! git -C "$dir" diff --binary HEAD "$snapshot" >"$patch" 2>/dev/null ||
-			[ ! -s "$patch" ]; then
+		# Held in the main repository, whichever kind the folder is.
+		if [ "$kind" = clone ]; then
+			answer=$(git -C "$dir" push -q --no-verify "$MAIN_APP" "$snapshot:$ref" 2>&1)
+		else
+			answer=$(git -C "$dir" update-ref "$ref" "$snapshot" 2>&1)
+		fi || {
+			pwt_error "⛔ Backup failed: the snapshot of $name could not be kept in the main repository. Nothing was removed."
+			printf '%s\n' "$answer" | head -3 | sed 's/^/    /' >&2
+			return 1
+		}
+		if ! _remove_plain_diff "$dir" HEAD "$snapshot" >"$patch" 2>/dev/null || [ ! -s "$patch" ]; then
 			pwt_error "⛔ Backup failed: the tracked changes of $name could not be written to $patch. Nothing was removed."
 			return 1
 		fi
-		echo -e "  ${CYAN}✓ Tracked changes backed up to ~/.pwt/trash/${backup_name}.patch${NC}"
+		# Read back: the patch on HEAD must give the snapshot's tree.
+		local scratch tree
+		scratch=$(mktemp "${TMPDIR:-/tmp}/pwt-index.XXXXXX")
+		if ! GIT_INDEX_FILE="$scratch" git -C "$dir" read-tree HEAD 2>/dev/null ||
+			! GIT_INDEX_FILE="$scratch" git -C "$dir" apply --cached "$patch" 2>/dev/null ||
+			! tree=$(GIT_INDEX_FILE="$scratch" git -C "$dir" write-tree 2>/dev/null) ||
+			[ "$tree" != "$(git -C "$dir" rev-parse "$snapshot^{tree}" 2>/dev/null)" ]; then
+			rm -f "$scratch"
+			pwt_error "⛔ Backup failed: the patch of $name does not give back its changes when applied. Nothing was removed."
+			return 1
+		fi
+		rm -f "$scratch"
+		echo -e "  ${CYAN}✓ Tracked changes backed up and read back: ~/.pwt/trash/${backup_name}.patch (and $ref)${NC}"
 	fi
 
 	# New files, by NUL-separated name (a space, an accent or a newline in a
 	# name is still a name), links copied as links, each one read back.
-	local untracked_backup="$backup_dir/${backup_name}_untracked" file copied=0
+	local untracked_backup="$backup_dir/${backup_name}_untracked" file copied=0 listing
+	listing=$(mktemp "${TMPDIR:-/tmp}/pwt-new.XXXXXX")
+	if ! git -C "$dir" ls-files -z --others --exclude-standard >"$listing" 2>/dev/null; then
+		rm -f "$listing"
+		pwt_error "⛔ Backup failed: git cannot list the new files of $name. Nothing was removed."
+		return 1
+	fi
 	while IFS= read -r -d '' file; do
 		[ -e "$dir/$file" ] || [ -L "$dir/$file" ] || continue
 		if ! mkdir -p "$untracked_backup/$(dirname "$file")" 2>/dev/null ||
 			! cp -P -p "$dir/$file" "$untracked_backup/$file" 2>/dev/null; then
+			rm -f "$listing"
 			pwt_error "⛔ Backup failed: could not copy '$file' to the trash. Nothing was removed."
 			return 1
 		fi
 		if [ -L "$dir/$file" ]; then
 			[ "$(readlink "$dir/$file")" = "$(readlink "$untracked_backup/$file")" ] || {
+				rm -f "$listing"
 				pwt_error "⛔ Backup failed: the copy of the link '$file' differs. Nothing was removed."
 				return 1
 			}
 		elif ! cmp -s "$dir/$file" "$untracked_backup/$file"; then
+			rm -f "$listing"
 			pwt_error "⛔ Backup failed: the copy of '$file' differs from the file. Nothing was removed."
 			return 1
 		fi
 		copied=$((copied + 1))
-	done < <(git -C "$dir" ls-files -z --others --exclude-standard 2>/dev/null)
+	done <"$listing"
+	rm -f "$listing"
 	if [ "$copied" -gt 0 ]; then
 		echo -e "  ${CYAN}✓ $copied new file(s) backed up and read back: ~/.pwt/trash/${backup_name}_untracked/${NC}"
 	fi
@@ -1343,8 +1495,10 @@ cmd_remove() {
 			echo "  -h, --help        Show this help"
 			echo ""
 			echo "Safety: before anything runs, remove refuses a worktree locked by git,"
-			echo "one in the middle of a rebase, merge, cherry-pick, revert or bisect, and"
-			echo "commits or a clone's stash entries held nowhere else. Unsaved changes and"
+			echo "one in the middle of a rebase, merge, cherry-pick, revert or bisect, with"
+			echo "conflicts or files hidden by assume-unchanged/skip-worktree, any question"
+			echo "git cannot answer, and commits or a clone's stash entries that no ref of"
+			echo "the main repository holds; it looks again before the folder goes. Unsaved changes and"
 			echo "new files are backed up to ~/.pwt/trash/ and read back before any hook or"
 			echo "teardown runs (pwt restore brings them back). Ignored files are named,"
 			echo "not kept."
@@ -1452,9 +1606,15 @@ cmd_remove() {
 	local has_changes=false
 	local changes_detail=""
 
+	local porcelain_status=""
 	if [ -d "$worktree_dir" ]; then
-		# Check using BOTH methods for maximum safety
-		local porcelain_status=$(git -C "$worktree_dir" status --porcelain 2>/dev/null)
+		# A status git cannot give is not "clean" (a broken index once read
+		# as nothing to keep): refuse, with git's words.
+		if ! porcelain_status=$(git -C "$worktree_dir" status --porcelain 2>&1); then
+			pwt_error "⛔ git cannot read the state of $name: nothing was run or removed."
+			printf '%s\n' "$porcelain_status" | head -3 | sed 's/^/    /' >&2
+			exit 1
+		fi
 		local untracked_count=$(git -C "$worktree_dir" ls-files --others --exclude-standard 2>/dev/null | wc -l | tr -d ' ')
 		local staged_count=$(git -C "$worktree_dir" diff --cached --name-only 2>/dev/null | wc -l | tr -d ' ')
 		local modified_count=$(git -C "$worktree_dir" diff --name-only 2>/dev/null | wc -l | tr -d ' ')
@@ -1492,7 +1652,7 @@ cmd_remove() {
 	# teardown or pre-remove hook may drop databases, and a kill delegation
 	# stops servers, and neither can be undone if the backup then fails.
 	if [ "$has_changes" = true ] && [ -d "$worktree_dir" ]; then
-		_remove_backup "$name" "$worktree_dir" || exit 1
+		_remove_backup "$name" "$worktree_dir" "$workspace_mode" || exit 1
 	fi
 
 	local kill_target
@@ -1584,6 +1744,25 @@ cmd_remove() {
 		else
 			clear_current_symlink
 			echo -e "  ${CYAN}Cleared current symlink${NC}"
+		fi
+	fi
+
+	# THE SECOND LOOK, right before the folder goes: teardown, the
+	# pre-remove hook or a kill delegation may have made a commit or a file
+	# since the backup, and nothing would keep it.
+	if [ -d "$worktree_dir" ]; then
+		_remove_look "$name" "$worktree_dir" "$workspace_mode" "$discard" "nothing was removed" || exit 1
+		local porcelain_after
+		if ! porcelain_after=$(git -C "$worktree_dir" status --porcelain 2>&1); then
+			pwt_error "⛔ git cannot read the state of $name after teardown: nothing was removed."
+			printf '%s\n' "$porcelain_after" | head -3 | sed 's/^/    /' >&2
+			exit 1
+		fi
+		if [ "$porcelain_after" != "$porcelain_status" ]; then
+			pwt_error "⛔ $name changed after its backup (teardown, the pre-remove hook or a kill delegation): nothing was removed."
+			printf '%s\n' "$porcelain_after" | head -10 | sed 's/^/    /' >&2
+			echo "  Look at it, then remove again." >&2
+			exit 1
 		fi
 	fi
 

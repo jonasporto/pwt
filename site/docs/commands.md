@@ -356,8 +356,10 @@ Options:
   -h, --help        Show this help
 
 Safety: before anything runs, remove refuses a worktree locked by git,
-one in the middle of a rebase, merge, cherry-pick, revert or bisect, and
-commits or a clone's stash entries held nowhere else. Unsaved changes and
+one in the middle of a rebase, merge, cherry-pick, revert or bisect, with
+conflicts or files hidden by assume-unchanged/skip-worktree, any question
+git cannot answer, and commits or a clone's stash entries that no ref of
+the main repository holds; it looks again before the folder goes. Unsaved changes and
 new files are backed up to ~/.pwt/trash/ and read back before any hook or
 teardown runs (pwt restore brings them back). Ignored files are named,
 not kept.

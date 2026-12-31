@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
@@ -54,11 +55,10 @@ jobs:
         with:
           generate_release_notes: true
 
-      - name: Publish to npm
+      - name: Publish to npm with Trusted Publishing
+        id: npm_publish
         run: npm publish --access public
         continue-on-error: true
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Calculate SHA256 for Homebrew
         id: sha256
@@ -88,3 +88,7 @@ jobs:
           git add Formula/pwt.rb
           git commit -m "Update pwt to v${{ steps.version.outputs.VERSION }}" || echo "No changes"
           git push
+
+      - name: Report npm publishing failure after Homebrew
+        if: steps.npm_publish.outcome == 'failure'
+        run: exit 1

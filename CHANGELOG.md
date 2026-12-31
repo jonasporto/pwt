@@ -10,10 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.1] - 2026-12-30
 
 ### Fixed
-- `pwt remove` no longer loses work it was never asked to lose. Before
-  anything runs (a `--kill-<command>`, the Pwtfile's `teardown`, the
-  `pre-remove` hook) it now refuses, naming what is at stake and the command
-  that keeps it:
+- `pwt remove` no longer loses work it was never asked to lose
+  ([#3](https://github.com/jonasporto/pwt/issues/3)). Before anything runs (a
+  `--kill-<command>`, the Pwtfile's `teardown`, the `pre-remove` hook) it now
+  refuses, naming what is at stake and the command that keeps it:
   - a clone (`--clone`) with commits or stash entries of its own: they lived
     only in that folder and were deleted with it, with no warning. A clone's
     commits count as kept only when a ref of the main repository holds them
